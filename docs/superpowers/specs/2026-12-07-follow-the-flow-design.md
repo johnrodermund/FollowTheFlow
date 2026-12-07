@@ -1,6 +1,8 @@
 # Follow the Flow — design
 
-Status: v0.3.0 built and installed (began as a throwaway spike, kept by request). History (v0.4) is designed below and not yet built.
+Status: v0.4.0 built and installed (began as a throwaway spike, kept by request), including History and a narrow-column layout.
+
+**Layout:** the panel is viewed mostly as a narrow, tall column (user, 2026-12-07). Every line is short and stacked; long text is clipped to the pane's width; session cards come first, then the all-sessions split, plan usage, history and memory.
 
 ## Intent
 
@@ -57,7 +59,7 @@ The user runs several Claude Code sessions at once on Windows, mostly in the des
 - **RAM:** a lease (`scanner` key, versioned set) elects one session to run one PowerShell process-table query every 30 s, writing `ram` (per-pid tree MB, free/total, Gradle daemons apart). Low = under 2 GB or 10% free; suggests the biggest idle or waiting session.
 - **Views:** widget (needs-you line, overall split, usage, RAM warning) and full pane (overall, plan usage, memory, session cards). Panes poll the store only while shown.
 
-## History (v0.4) — proposed
+## History (v0.4) — approved and built
 
 Problem: the split and costs vanish when a session closes, so there is no "this week" view.
 

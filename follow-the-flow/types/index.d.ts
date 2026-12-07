@@ -31,6 +31,12 @@ export type RamInfo = {
   gradle: { count: number; mb: number }
 }
 
+/** One project's totals for one day: milliseconds per phase and API-equivalent dollars. */
+export type Bucket = Record<Phase, number> & { costUsd: number }
+
+/** Daily buckets by local date (YYYY-MM-DD), then by project. */
+export type History = Record<string, Record<string, Bucket>>
+
 /** One session's card, as each session publishes it to the shared store. */
 export type Card = {
   id: string
@@ -53,6 +59,8 @@ export type Card = {
   /** When `limits` were last reported by the API (not the heartbeat). */
   measuredAt?: number
   helpers: Helper[]
+  /** What this session has already added to the daily history. */
+  committed?: { spent: Record<Phase, number>; costUsd: number }
 }
 
 declare module 'claude-code' {
@@ -61,6 +69,7 @@ declare module 'claude-code' {
       board: Shaped<Card[]>
       card: Shaped<Card | null>
       ram: Shaped<RamInfo | null>
+      history: Shaped<History>
     }
   }
 }

@@ -3,7 +3,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Card, Helper, Phase, RamInfo, Task } from '../types'
+import type { Bucket, Card, Helper, History, Phase, RamInfo, Task } from '../types'
 
 const PANE = 'follow-the-flow'
 const PREFIX = 's:'
@@ -12,6 +12,9 @@ const HEARTBEAT_MS = 20_000
 const FLUSH_MS = 1_000
 const REFRESH_MS = 2_000
 const RAM_MS = 30_000
+const HISTORY_MS = 60_000
+const HISTORY_PREFIX = 'h:'
+const HISTORY_DAYS = 35
 const NOTIFY_DELAY_MS = 10_000
 
 const board = atom({ plugin: 'follow-the-flow', key: 'board' } as const, [], {
@@ -33,6 +36,99 @@ let dirty = false
 let lastBoardJson = ''
 let lastRamAt = 0
 let pendingNotify: Promise<unknown> | undefined
+let lastHistoryJson = ''
+let lastHistoryRead = 0
+
+const history = atom({ plugin: 'follow-the-flow', key: 'history' } as const, {}, {
+  shape: 'history-1',
+})
+
+/** Local date as YYYY-MM-DD, `back` days ago. */
+function dayKey(back = 0): string {
+  const d = new Date()
+  d.setDate(d.getDate() - back)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+// Adds what this session has not yet counted to today's bucket for its project.
+async function commitHistory($: EngineInterface) {
+  if (!card) return
+  const t = Date.now()
+  const spent = { ...card.spent, [card.phase]: card.spent[card.phase] + (t - card.since) }
+  const cost = card.costUsd ?? 0
+  const prev = card.committed ?? { spent: emptySpent(), costUsd: 0 }
+  const delta: Bucket = {
+    model: Math.max(0, spent.model - prev.spent.model),
+    tool: Math.max(0, spent.tool - prev.spent.tool),
+    you: Math.max(0, spent.you - prev.spent.you),
+    idle: Math.max(0, spent.idle - prev.spent.idle),
+    costUsd: Math.max(0, cost - prev.costUsd),
+  }
+  if (delta.model + delta.tool + delta.you + delta.idle === 0 && delta.costUsd === 0) return
+  const key = HISTORY_PREFIX + dayKey()
+  const project = card.project
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const held = await $.store.get(key, { isVersioned: true })
+    const day = { ...((held.value as Record<string, Bucket> | undefined) ?? {}) }
+    const b = day[project] ?? { model: 0, tool: 0, you: 0, idle: 0, costUsd: 0 }
+    day[project] = {
+      model: b.model + delta.model,
+      tool: b.tool + delta.tool,
+      you: b.you + delta.you,
+      idle: b.idle + delta.idle,
+      costUsd: b.costUsd + delta.costUsd,
+    }
+    const res = await $.store.set(key, day, { ifVersion: held.version })
+    if (res.isSet) {
+      if (card) {
+        card.committed = { spent, costUsd: cost }
+        dirty = true
+      }
+      return
+    }
+  }
+}
+
+async function pruneHistory($: EngineInterface) {
+  const oldest = HISTORY_PREFIX + dayKey(HISTORY_DAYS)
+  for (const k of await $.store.keys()) {
+    if (k.startsWith(HISTORY_PREFIX) && k < oldest) await $.store.delete(k).catch(() => undefined)
+  }
+}
+
+async function readHistory($: EngineInterface) {
+  const h: History = {}
+  for (let back = 0; back < 7; back++) {
+    const day = dayKey(back)
+    const v = (await $.store.get(HISTORY_PREFIX + day)) as Record<string, Bucket> | undefined
+    if (v) h[day] = v
+  }
+  const json = JSON.stringify(h)
+  if (json === lastHistoryJson) return
+  lastHistoryJson = json
+  await update($, history, () => h)
+}
+
+/** Sums buckets across days and projects; also totals per project. */
+function sumHistory(h: History, days: string[]) {
+  const total: Bucket = { model: 0, tool: 0, you: 0, idle: 0, costUsd: 0 }
+  const byProject: Record<string, number> = {}
+  for (const d of days) {
+    for (const [project, b] of Object.entries(h[d] ?? {})) {
+      total.model += b.model
+      total.tool += b.tool
+      total.you += b.you
+      total.idle += b.idle
+      total.costUsd += b.costUsd
+      byProject[project] = (byProject[project] ?? 0) + b.model + b.tool + b.you
+    }
+  }
+  const top = Object.entries(byProject)
+    .filter(([, ms]) => ms > 0)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+  return { total, top }
+}
 
 // Sums each session's process tree, counts detached Gradle daemons, and reads
 // free memory, in one process-table query. {PIDS} is replaced with the list.
@@ -178,6 +274,10 @@ async function refreshBoard($: EngineInterface) {
   }
   const rank = (c: Card) => (c.phase === 'you' ? 0 : 1)
   cards.sort((a, b) => rank(a) - rank(b) || a.project.localeCompare(b.project))
+  if (t - lastHistoryRead > 30_000) {
+    lastHistoryRead = t
+    await readHistory($)
+  }
   const r = (await $.store.get('ram')) as RamInfo | undefined
   if (r && r.at !== lastRamAt) {
     lastRamAt = r.at
@@ -198,6 +298,7 @@ async function scanRam($: EngineInterface) {
   if (holder && holder.id !== card.id && holder.until > t) return
   const won = await $.store.set('scanner', { id: card.id, until: t + 3 * RAM_MS }, { ifVersion: lease.version })
   if (!won.isSet) return
+  await pruneHistory($)
 
   const pids: string[] = []
   for (const k of (await $.store.keys()).filter(x => x.startsWith(PREFIX))) {
@@ -251,20 +352,6 @@ function trackTasks(tool: string, input: Record<string, unknown>, ran: unknown) 
   }
 }
 
-function nowNext(c: Card): string | undefined {
-  const tasks = c.tasks ?? []
-  if (tasks.length === 0) return undefined
-  const done = tasks.filter(t => t.status === 'completed').length
-  const cur = tasks.find(t => t.status === 'in_progress')
-  const nxt = tasks.find(t => t.status === 'pending')
-  const parts = [
-    cur ? `Now: ${cur.activeForm ?? cur.subject}` : undefined,
-    nxt ? `Next: ${nxt.subject}` : 'Next: nothing queued',
-    `${done}/${tasks.length} done`,
-  ]
-  return parts.filter(Boolean).join(' · ')
-}
-
 function gb(mb: number) {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`
 }
@@ -308,6 +395,7 @@ export const register: Register = on => {
     $.clock.every(HEARTBEAT_MS, () => void flush($, true))
     $.clock.every(REFRESH_MS, () => void refreshBoard($).catch(() => undefined))
     $.clock.every(RAM_MS, () => void scanRam($).catch(() => undefined))
+    $.clock.every(HISTORY_MS, () => void commitHistory($).catch(() => undefined))
 
     return next(e)
   })
@@ -427,6 +515,7 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     if (card) {
+      await commitHistory($).catch(() => undefined)
       const id = card.id
       card = undefined
       inFlight = 0
@@ -453,12 +542,6 @@ export const register: Register = on => {
         total[p] += c.spent[p] + (c.phase === p ? t - c.since : 0)
       }
     }
-    const active = total.model + total.tool + total.you
-    const pct = (ms: number) => (active > 0 ? Math.round((ms / active) * 100) : 0)
-    const split =
-      active > 0
-        ? `🧠 LLM ${pct(total.model)}% · ⚙️ tools ${pct(total.tool)}% · 🙋 you ${pct(total.you)}%`
-        : 'No activity yet'
     const needYou = cards.filter(c => c.phase === 'you')
     const usageShort = latest
       ? latest.limits.map(l => `${label(l.kind)} ${Math.round(l.percentUsed)}%`).join(' · ')
@@ -467,85 +550,124 @@ export const register: Register = on => {
     const advice = ramAdvice(r, cards)
     const ramOf = (c: Card) => (r && c.pid ? r.perPid[c.pid] : undefined)
 
+    // Laid out for a narrow, tall column: short stacked lines, long text clipped.
+    const width = Math.max(24, (e.viewport?.columns ?? 40) - 2)
+    const clip = (s: string, room = width) => (s.length > room ? `${s.slice(0, Math.max(1, room - 1))}…` : s)
+    const triple = (m: number, tl: number, y: number) => {
+      const act = m + tl + y
+      if (act === 0) return 'No activity yet'
+      const p = (ms: number) => Math.round((ms / act) * 100)
+      return `🧠 ${p(m)}%  ⚙️ ${p(tl)}%  🙋 ${p(y)}%`
+    }
+
+    const h = await read($, history)
+    const week = Array.from({ length: 7 }, (_, i) => dayKey(i))
+    const today = sumHistory(h, [week[0] ?? dayKey()])
+    const last7 = sumHistory(h, week)
+    const histBlock = (name: string, b: Bucket) => {
+      const act = b.model + b.tool + b.you
+      return [
+        `${name} · ${mins(act)} · ~$${b.costUsd.toFixed(2)}`,
+        `   ${act > 0 ? triple(b.model, b.tool, b.you) : 'nothing saved yet'}`,
+      ]
+    }
+
+    const headline =
+      needYou.length > 0
+        ? `🙋 ${needYou.length} need${needYou.length === 1 ? 's' : ''} you: ${needYou.map(c => c.project).join(', ')}`
+        : `${cards.length} session${cards.length === 1 ? '' : 's'} · none waiting`
+
     if (e.props.placement === 'widget') {
       return (
         <Box flexDirection="column">
-          <Text bold>
-            {needYou.length > 0
-              ? `🙋 ${needYou.length} need${needYou.length === 1 ? 's' : ''} you: ${needYou.map(c => c.project).join(', ')}`
-              : `${cards.length} session${cards.length === 1 ? '' : 's'}, none waiting on you`}
-          </Text>
-          <Text>{split}</Text>
-          <Text dimColor>{usageShort}</Text>
-          {advice && <Text>{advice}</Text>}
+          <Text bold>{clip(headline)}</Text>
+          <Text>{triple(total.model, total.tool, total.you)}</Text>
+          <Text dimColor>{clip(usageShort)}</Text>
+          {advice && <Text>{clip(advice)}</Text>}
         </Box>
       )
     }
 
     return (
       <Box flexDirection="column">
-        <Text bold>Overall (all sessions, idle excluded)</Text>
-        <Text>{split}</Text>
-        <Text dimColor>
-          {'   '}LLM {mins(total.model)} · tools {mins(total.tool)} · you {mins(total.you)} · idle {mins(total.idle)}
-        </Text>
-        <Text> </Text>
-        <Text bold>Plan usage</Text>
-        {latest ? (
-          latest.limits.map(l => (
-            <Text>
-              {label(l.kind)}: {l.percentUsed}% used
-              {l.resetsAt ? ` (resets ${resetLabel(l.resetsAt)})` : ''}
-            </Text>
-          ))
-        ) : (
-          <Text dimColor>No reading yet (appears after a session's first reply)</Text>
-        )}
-        <Text> </Text>
-        <Text bold>Memory</Text>
-        {r ? (
-          <Text>
-            {gb(r.freeMB)} free of {gb(r.totalMB)}
-            {r.gradle.count > 0 ? ` · Gradle daemons: ${r.gradle.count}, ${gb(r.gradle.mb)} (shared)` : ''}
-          </Text>
-        ) : (
-          <Text dimColor>No scan yet (every 30 s)</Text>
-        )}
+        <Text bold>{clip(headline)}</Text>
         {advice && <Text>{advice}</Text>}
         <Text> </Text>
-        <Text bold>Sessions ({cards.length})</Text>
+
         {cards.length === 0 && <Text dimColor>No sessions reporting yet.</Text>}
         {cards.map(c => {
           const spent = { ...c.spent, [c.phase]: c.spent[c.phase] + (t - c.since) }
-          const plan = nowNext(c)
           const mb = ramOf(c)
+          const tasks = c.tasks ?? []
+          const cur = tasks.find(x => x.status === 'in_progress')
+          const nxt = tasks.find(x => x.status === 'pending')
+          const done = tasks.filter(x => x.status === 'completed').length
+          const facts = [
+            mb !== undefined ? gb(mb) : undefined,
+            c.contextPercent !== undefined ? `ctx ${Math.round(c.contextPercent)}%` : undefined,
+            c.costUsd !== undefined ? `~$${c.costUsd.toFixed(2)}` : undefined,
+          ].filter(Boolean)
           return (
             <Box flexDirection="column">
-              <Text bold>
-                {icon[c.phase]} {c.project}
-                {mb !== undefined ? `  (${gb(mb)})` : ''}
-                {c.phase === 'you' ? '  ← NEEDS YOU' : ''}
-              </Text>
-              <Text>
-                {'   '}
-                {c.activity} · {mins(t - c.since)}
-              </Text>
-              {plan && <Text>{`   📋 ${plan}`}</Text>}
-              {c.helpers.map(h => (
-                <Text>
-                  {'   ↳ '}
-                  {h.name} ({h.model}) · {h.activity} · {mins(t - h.since)}
-                </Text>
+              <Text bold>{clip(`${icon[c.phase]} ${c.project}${c.phase === 'you' ? ' ← NEEDS YOU' : ''}`)}</Text>
+              <Text>{clip(`   ${c.activity}`)}</Text>
+              <Text dimColor>{`   for ${mins(t - c.since)}`}</Text>
+              {cur && <Text>{clip(`   📋 Now: ${cur.activeForm ?? cur.subject}`)}</Text>}
+              {tasks.length > 0 && <Text>{clip(`   ⏭ Next: ${nxt ? nxt.subject : 'nothing queued'}`)}</Text>}
+              {tasks.length > 0 && <Text dimColor>{`   ${done}/${tasks.length} steps done`}</Text>}
+              {c.helpers.map(hp => (
+                <Box flexDirection="column">
+                  <Text>{clip(`   ↳ ${hp.name}`)}</Text>
+                  <Text dimColor>{clip(`     ${hp.model} · ${hp.activity} · ${mins(t - hp.since)}`)}</Text>
+                </Box>
               ))}
-              <Text dimColor>
-                {'   '}model {mins(spent.model)} · tools {mins(spent.tool)} · you {mins(spent.you)} · idle{' '}
-                {mins(spent.idle)}
-                {c.contextPercent !== undefined ? ` · context ${Math.round(c.contextPercent)}%` : ''}
-                {c.costUsd !== undefined ? ` · ~$${c.costUsd.toFixed(2)} API-equiv` : ''}
-              </Text>
+              <Text dimColor>{`   ${triple(spent.model, spent.tool, spent.you)}`}</Text>
+              {facts.length > 0 && <Text dimColor>{clip(`   ${facts.join(' · ')}`)}</Text>}
+              <Text> </Text>
             </Box>
           )
         })}
+
+        <Text bold>Now, all sessions</Text>
+        <Text>{`   ${triple(total.model, total.tool, total.you)}`}</Text>
+        <Text dimColor>{`   🧠 ${mins(total.model)}  ⚙️ ${mins(total.tool)}`}</Text>
+        <Text dimColor>{`   🙋 ${mins(total.you)}  💤 ${mins(total.idle)}`}</Text>
+        <Text> </Text>
+
+        <Text bold>Plan usage</Text>
+        {latest ? (
+          latest.limits.map(l => (
+            <Box flexDirection="column">
+              <Text>{`   ${label(l.kind)}: ${l.percentUsed}% used`}</Text>
+              {l.resetsAt && <Text dimColor>{`   resets ${resetLabel(l.resetsAt)}`}</Text>}
+            </Box>
+          ))
+        ) : (
+          <Text dimColor>   No reading yet</Text>
+        )}
+        <Text> </Text>
+
+        <Text bold>History</Text>
+        {[...histBlock('Today', today.total), ...histBlock('7 days', last7.total)].map(row => (
+          <Text>{clip(row)}</Text>
+        ))}
+        {last7.top.length > 0 && <Text dimColor>   Top (7 days):</Text>}
+        {last7.top.map(([p, ms]) => (
+          <Text dimColor>{clip(`   ${p} ${mins(ms)}`)}</Text>
+        ))}
+        <Text> </Text>
+
+        <Text bold>Memory</Text>
+        {r ? (
+          <Box flexDirection="column">
+            <Text>{`   ${gb(r.freeMB)} free of ${gb(r.totalMB)}`}</Text>
+            {r.gradle.count > 0 && (
+              <Text dimColor>{`   Gradle: ${r.gradle.count} daemon${r.gradle.count === 1 ? '' : 's'}, ${gb(r.gradle.mb)}`}</Text>
+            )}
+          </Box>
+        ) : (
+          <Text dimColor>   No scan yet (every 30 s)</Text>
+        )}
       </Box>
     )
   })
