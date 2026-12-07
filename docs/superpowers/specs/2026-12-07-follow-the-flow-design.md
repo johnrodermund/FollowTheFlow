@@ -1,0 +1,73 @@
+# Follow the Flow — design
+
+Status: v0.3.0 built and installed (began as a throwaway spike, kept by request). History (v0.4) is designed below and not yet built.
+
+## Intent
+
+The user runs several Claude Code sessions at once on Windows, mostly in the desktop app's Code tab, on a Pro/Max plan. They want one glanceable place, inside Claude, that answers:
+
+1. **Time and cost:** where each session spends its time (LLM, tools, waiting on the user) and how much plan usage it consumes.
+2. **When I'm needed:** which session waits on the user, right away.
+3. **What's next:** each session's current and next step.
+4. **RAM:** what each session costs in memory, and which to close when memory runs low.
+
+## Goals
+
+- Plain-words status per session ("Sent to Opus, LLM processing", "Java Gradle running").
+- An overall split: % LLM / % tools / % you.
+- Real plan-limit percentages (5-hour, weekly), not estimates.
+- Everything inside the Claude desktop app (user's choice: "all in claude").
+
+## Non-goals
+
+- A separate window, tray app or web dashboard.
+- Switching to a session by clicking it (the mod API has no way to focus another session).
+- Pay-per-token dollar accounting (Pro/Max plan; dollar figures are shown only as an "API-equivalent" hint).
+
+## Anti-goals
+
+- Slowing sessions down: no process spawned per tool call, no blocking work in hooks.
+- Acting on the user's behalf: RAM advice only suggests; nothing is ever killed.
+- Notification spam: quick approvals must not notify.
+
+## Constraints
+
+- Claude Code mod API (engine 2.1.335+). The `claude` on the user's PATH was 2.1.316, which rejects `session.state`; terminal sessions need `claude update`.
+- A module may only pass `$` to functions declared at the top of the file (the validator refuses otherwise, silently at load).
+- `$.store` is one locked JSON file shared by all sessions; no cross-session subscription, so readers poll.
+- Each desktop session is its own `claude.exe` process (checked 2026-12-07), so per-session RAM is measurable from `CLAUDE_PID`.
+
+## Approaches considered
+
+| Approach | Trade-off | Outcome |
+|---|---|---|
+| A. Python tray app + async/HTTP hooks + session logs | Own window, Windows notifications, easy RAM; one more background program; outside Claude | Not chosen: user wants it all in Claude |
+| **B. Claude Code mod with a pane** | In-process (no per-call overhead), real rate-limit %, live state events; panel only inside the app, no session switching | **Chosen** (user picked B, then widget mode) |
+| C. Local web dashboard | Easy to make pretty; a browser tab gets lost, bad for "needs you" | Not chosen |
+| OpenTelemetry to a local collector | Great finished-call stats, no hooks; no live "now" or "needs you" | Possible later add-on for history |
+| Reading session logs (claudectl-style) | No hooks; lags, no limit % | Not chosen |
+
+## What is built (v0.3.0)
+
+- **Card per session** in `$.store` under `s:<sessionId>`: phase (`model` / `tool` / `you` / `idle`), activity text, ms spent per phase, model, context %, cost estimate, limits + `measuredAt`, helpers, tasks, pid. Written at most once a second (immediately for "needs you"), heartbeat every 20 s, dropped after 90 s silent.
+- **Phases:** `turn.start` → model; `tool.call` (main agent, counted in flight) → tool; `session.state` waiting → you, idle → idle, busy-after-wait → back to tool or model. Subagent calls only update their helper row.
+- **Helpers:** `agent.spawn` adds, `agent.report` removes.
+- **What's next:** `TodoWrite`, `TaskCreate`, `TaskUpdate` inputs tracked on the card. Sessions that plan with app-only tools show none.
+- **Notifications:** `$.ui.notify` with a 10 s delay and `untilBack`, cancelled when the wait ends.
+- **RAM:** a lease (`scanner` key, versioned set) elects one session to run one PowerShell process-table query every 30 s, writing `ram` (per-pid tree MB, free/total, Gradle daemons apart). Low = under 2 GB or 10% free; suggests the biggest idle or waiting session.
+- **Views:** widget (needs-you line, overall split, usage, RAM warning) and full pane (overall, plan usage, memory, session cards). Panes poll the store only while shown.
+
+## History (v0.4) — proposed
+
+Problem: the split and costs vanish when a session closes, so there is no "this week" view.
+
+- **Storage:** daily buckets in `$.store` under `h:YYYY-MM-DD` (local date) → `{ [project]: { model, tool, you, idle, costUsd } }` (ms and API-equivalent dollars).
+- **Writing:** each session keeps the time and cost it has not yet committed, and adds it to today's bucket every 60 s and at session end, with a versioned set that retries on conflict. Time crossing midnight goes to the day it is committed in (my call: simpler, at most a minute off).
+- **Retention:** 35 days; the RAM-lease holder deletes older buckets (my call).
+- **View:** a "History" section in the full pane: **Today** and **Last 7 days**, each with the % LLM / tools / you split, active time, API-equivalent cost, and the top 3 projects by active time. The widget is unchanged.
+- **Not in scope:** charts, export, per-session (rather than per-project) history.
+
+## Left to the builder
+
+- Wording and layout details of the History section.
+- Whether to show a "this week's share of the usage limit" estimate per project (needs the cost-delta attribution idea; not yet requested).

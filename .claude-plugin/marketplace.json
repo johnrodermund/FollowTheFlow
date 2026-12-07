@@ -1,0 +1,5 @@
+{
+  "name": "follow-the-flow-local",
+  "owner": { "name": "local" },
+  "plugins": [{ "name": "follow-the-flow", "source": "./follow-the-flow" }]
+}

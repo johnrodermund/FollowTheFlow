@@ -1,0 +1,4 @@
+# Types the Claude engine lays into a loaded mod; regenerated on load
+follow-the-flow/.claude-plugin/types/
+node_modules/
+*.log

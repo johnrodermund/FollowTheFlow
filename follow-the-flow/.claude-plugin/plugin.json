@@ -1,0 +1,6 @@
+{
+  "name": "follow-the-flow",
+  "version": "0.3.0",
+  "description": "Spike: a pane showing what every Claude session is doing, plus plan usage",
+  "types": "./types/index.d.ts"
+}
