@@ -204,4 +204,57 @@ public class CoreTests
         Assert.Equal("1 wait", Fmt.Plural(1, "wait"));
         Assert.Equal("3 waits", Fmt.Plural(3, "wait"));
     }
+
+    static Card C(string id, string project, string phase = "idle", string model = "claude-opus-5-5", double modelMs = 0, double toolMs = 0) =>
+        new() { Id = id, Project = project, Phase = phase, Model = model, Since = Now, Spent = new() { ["model"] = modelMs, ["tool"] = toolMs } };
+
+    [Fact]
+    public void Groups_put_needs_you_first_and_sum_time()
+    {
+        var cards = new List<Card>
+        {
+            C("a", "alpha", modelMs: 10),
+            C("b", "Piano", "you"),
+            C("c", "alpha", toolMs: 30),
+            C("d", "Beta"),
+        };
+
+        var groups = Calc.Groups(cards, Now);
+
+        Assert.Equal(["Piano", "alpha", "Beta"], groups.Select(g => g.Project));
+        Assert.Equal(["a", "c"], groups[1].Cards.Select(c => c.Id));
+        Assert.Equal(10, groups[1].Spent.Model);
+        Assert.Equal(30, groups[1].Spent.Tool);
+    }
+
+    [Fact]
+    public void StepsOf_counts_and_finds_current()
+    {
+        var c = C("a", "p");
+        Assert.Null(Calc.StepsOf(c));
+
+        c.Tasks = [new() { Status = "completed" }, new() { Status = "completed" }, new() { Status = "in_progress" }, new() { Status = "pending" }];
+        Assert.Equal(new Steps(2, 4, 2), Calc.StepsOf(c));
+
+        c.Tasks = [new() { Status = "completed" }, new() { Status = "pending" }];
+        Assert.Equal(new Steps(1, 2, null), Calc.StepsOf(c));
+    }
+
+    [Fact]
+    public void Label_shortens_model()
+    {
+        Assert.Equal("Opus 5.5", Calc.Label(C("a", "p", model: "claude-opus-5-5"), -1));
+        Assert.Equal("Sonnet 5.5 #2", Calc.Label(C("a", "p", model: "claude-sonnet-5-5"), 1));
+        Assert.Equal("Fable 5.2", Calc.Label(C("a", "p", model: "claude-fable-5-2"), -1));
+        Assert.Equal("gpt-x #1", Calc.Label(C("a", "p", model: "gpt-x"), 0));
+        Assert.Equal("Opus 5.5", Calc.Label(C("a", "p", model: "Opus 5.5"), -1));
+    }
+
+    [Fact]
+    public void Order_drops_unknown_and_appends_missing()
+    {
+        string[] all = ["sessions", "usage", "memory", "history"];
+        Assert.Equal(all, Calc.Order(null, all));
+        Assert.Equal(["history", "usage", "sessions", "memory"], Calc.Order(["history", "bogus", "usage", "history"], all));
+    }
 }
