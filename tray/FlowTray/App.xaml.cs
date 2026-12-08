@@ -17,6 +17,7 @@ namespace FlowTray;
 /// FlowTray.exe                      the tray app
 ///   --store &lt;file&gt;                   read this store file instead of the live one
 ///   --snapshot &lt;png&gt;                 draw the window once into a picture and exit
+///   --open                           (with --snapshot) every session row opened
 /// </summary>
 public partial class App : Application
 {
@@ -52,9 +53,10 @@ public partial class App : Application
 
         if (snapshotTo is not null)
         {
-            _settings = Settings.Load(isSaved: false);
+            _settings = Settings.Fresh(); // not the person's own layout
             _window = new FlowWindow(_settings);
             _window.Unbound();
+            _window.OpenAll = e.Args.Contains("--open");
             MemScan.ScanNow(); // the picture is taken before a background scan would end
             _window.Render(Read());
             _window.Show();

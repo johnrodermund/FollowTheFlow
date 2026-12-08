@@ -35,10 +35,11 @@ claude plugin update follow-the-flow@follow-the-flow-local
 `tray/` holds Claude Flow, a small Windows program that shows the same data outside Claude: a tray icon and a popup with sections that fold. It only reads the add-on's store file (`~/.claude/plugins/store/follow-the-flow_*.json`), so the add-on must be installed, and it never touches a session.
 
 <p>
-  <img src="docs/images/tray.png" alt="The Claude Flow popup: 5-hour and weekly usage in the header, sessions grouped by project with step dots, memory by kind of program, and the 35-day history" width="360">
+  <img src="docs/images/tray.png" alt="The Claude Flow popup: 5-hour and weekly usage in the header, sessions grouped by project with step dots, memory by kind of program, and the 35-day history" width="360" valign="top">
+  <img src="docs/images/tray-steps.png" alt="The same popup with its session rows opened: the current and next step, steps done, helpers, time split, waits, memory and context" width="360" valign="top">
 </p>
 
-*The popup, drawn from sample sessions.*
+*The popup, and with its session rows opened (click a row), drawn from sample sessions. Memory is this machine's own reading.*
 
 - **Tray icon:** grey when all sessions are idle, blue when one is working, orange with a count when sessions need you, red "!" when memory is low. Hover for the headline and limits.
 - **Popup:** left-click the icon to open or hide it. The header shows the 5-hour and weekly percentages (hover for reset time and pace).
@@ -61,7 +62,7 @@ dotnet publish tray\FlowTray -c Release -r win-x64 --self-contained false -p:Pub
 tray\publish\FlowTray.exe
 ```
 
-Tests: `dotnet test tray\FlowTray.Tests`. To draw the window into a picture without opening it: `FlowTray.exe --snapshot out.png` (add `--store <file>` to read another store file).
+Tests: `dotnet test tray\FlowTray.Tests`. To draw the window into a picture without opening it: `FlowTray.exe --snapshot out.png` (add `--store <file>` to read another store file, `--open` to open every session row). A picture uses the default layout, not your own.
 
 ## Layout
 

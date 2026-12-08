@@ -252,6 +252,7 @@ public class CoreTests
         Assert.Equal("Fable 5.2", Calc.Label(C("a", "p", model: "claude-fable-5-2"), -1));
         Assert.Equal("gpt-x #1", Calc.Label(C("a", "p", model: "gpt-x"), 0));
         Assert.Equal("Opus 5.5", Calc.Label(C("a", "p", model: "Opus 5.5"), -1));
+        Assert.Equal("Opus 5.5", Calc.Label(C("a", "p", model: "claude-opus-5-5[1m]"), -1));
     }
 
     [Fact]
@@ -283,5 +284,17 @@ public class CoreTests
 
         Assert.Equal(["Browsers", "Java", "Windows", "Other"], sums.Select(s => s.Kind)); // MemoryKinds.All order, empty ones left out
         Assert.Equal(500, sums[0].Mb);
+    }
+
+    [Fact]
+    public void A_saved_spot_must_lie_on_a_real_screen()
+    {
+        // a 1920x1080 laptop left of a 2560x1440 monitor, tops aligned
+        (double L, double T, double R, double B)[] screens = [(0, 0, 1920, 1040), (1920, 0, 4480, 1400)];
+
+        Assert.True(Area.OnAnyScreen(100, 100, screens));
+        Assert.True(Area.OnAnyScreen(3000, 1200, screens));
+        Assert.False(Area.OnAnyScreen(500, 1200, screens)); // below the laptop: inside the virtual screen, on no monitor
+        Assert.False(Area.OnAnyScreen(-500, 100, screens));
     }
 }

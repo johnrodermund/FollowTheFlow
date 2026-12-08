@@ -206,9 +206,11 @@ public sealed class FlowWindow : Window
             if (e.ButtonState != MouseButtonState.Pressed) return;
             if (e.ClickCount == 2)
             {
-                _isMoved = false; // a double click sends it back to its corner
-                _settings.Left = _settings.Top = null;
+                // a double click sends it back to its corner, as tall as its content
+                _isMoved = false;
+                _settings.Left = _settings.Top = _settings.Height = null;
                 _settings.Save();
+                SizeToContent = SizeToContent.Height;
                 Place();
                 return;
             }
@@ -224,7 +226,10 @@ public sealed class FlowWindow : Window
         root.Children.Add(scroll);
         Content = new Border { BorderBrush = Ink.Idle, BorderThickness = new Thickness(1), Child = root };
 
-        SizeChanged += (_, _) => { if (!_isMoved) Place(); };
+        // kept in its corner as it grows, except while the person drags an edge: that would fight the drag
+        SizeChanged += (_, _) => { if (!_isMoved && _sizeMoveFrom is null) Place(); };
+        // no maximising a popup: it has no button to come back from it
+        StateChanged += (_, _) => { if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal; };
         Activated += (_, _) => RestackSoon();
         Closing += (_, e) => { e.Cancel = true; HideNow(); }; // Alt+F4 hides; Exit is in the tray menu
         // Ctrl + wheel, or Ctrl + plus / minus / 0, sets the size
@@ -251,23 +256,58 @@ public sealed class FlowWindow : Window
         SourceInitialized += (_, _) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(OnMessage);
     }
 
-    /// <summary>When a move or resize by the person ends: keep where it went and, after a resize, its size.</summary>
+    // where the window was when the person began moving or resizing it
+    Rect? _sizeMoveFrom;
+
+    /// <summary>
+    /// A move or resize by the person: a move keeps where it went; a resize
+    /// keeps the width, and the height only when that changed (else it goes
+    /// back to sizing to its content). A window in its corner stays there.
+    /// </summary>
     IntPtr OnMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
     {
-        const int ExitSizeMove = 0x0232;
-        if (msg != ExitSizeMove) return IntPtr.Zero;
-        var area = SystemParameters.WorkArea;
-        var atCorner = Math.Abs(Left - (area.Right - ActualWidth - 12)) < 2 && Math.Abs(Top - (area.Bottom - ActualHeight - 12)) < 2;
-        if (!atCorner || _isMoved)
+        const int SysCommand = 0x0112, Maximize = 0xF030, EnterSizeMove = 0x0231, ExitSizeMove = 0x0232;
+        switch (msg)
         {
-            _isMoved = true;
-            _settings.Left = Left;
-            _settings.Top = Top;
+            case SysCommand when ((int)w & 0xFFF0) == Maximize:
+                handled = true;
+                break;
+            case EnterSizeMove:
+                _sizeMoveFrom = new Rect(Left, Top, ActualWidth, ActualHeight);
+                break;
+            case ExitSizeMove when _sizeMoveFrom is Rect from:
+                _sizeMoveFrom = null;
+                if (WindowState != WindowState.Normal) break;
+                var resized = Math.Abs(ActualWidth - from.Width) >= 1 || Math.Abs(ActualHeight - from.Height) >= 1;
+                if (resized)
+                {
+                    _settings.Width = ActualWidth;
+                    if (Math.Abs(ActualHeight - from.Height) >= 1)
+                    {
+                        _settings.Height = ActualHeight;
+                    }
+                    else
+                    {
+                        _settings.Height = null;
+                        SizeToContent = SizeToContent.Height;
+                    }
+                }
+                else if (Math.Abs(Left - from.Left) >= 1 || Math.Abs(Top - from.Top) >= 1)
+                {
+                    _isMoved = true;
+                }
+                if (_isMoved)
+                {
+                    _settings.Left = Left;
+                    _settings.Top = Top;
+                }
+                else
+                {
+                    Place(); // resized in its corner: back against it
+                }
+                _settings.Save();
+                break;
         }
-        _settings.Width = ActualWidth;
-        // WPF stops sizing to content once the person drags an edge
-        if (SizeToContent == SizeToContent.Manual) _settings.Height = ActualHeight;
-        _settings.Save();
         return IntPtr.Zero;
     }
 
@@ -285,11 +325,19 @@ public sealed class FlowWindow : Window
         _settings.Save();
     }
 
+    /// <summary>Whether the header's left end would be on a real screen (not in a gap between screens of different sizes).</summary>
     static bool IsOnScreen(double left, double top)
     {
-        var v = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
-        return v.Contains(new Point(left + 40, top + 10)); // the header's left end must be reachable
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        var primary = System.Windows.Forms.Screen.PrimaryScreen;
+        // the screens come in pixels; the window's place is in WPF's own units
+        var scale = primary is null ? 1 : primary.Bounds.Width / SystemParameters.PrimaryScreenWidth;
+        var areas = screens.Select(s => (s.WorkingArea.Left / scale, s.WorkingArea.Top / scale, s.WorkingArea.Right / scale, s.WorkingArea.Bottom / scale));
+        return Area.OnAnyScreen(left + 40, top + 10, areas);
     }
+
+    /// <summary>For a picture: every session row opened, as if clicked.</summary>
+    public bool OpenAll { get; set; }
 
     /// <summary>For a picture of the whole window: default width, as tall as its content, however long.</summary>
     public void Unbound()
@@ -423,6 +471,7 @@ public sealed class FlowWindow : Window
             _foldedGroups.Remove(gone);
         }
         _openSessions.IntersectWith(v.Snap.Cards.Select(c => c.Id));
+        if (OpenAll) _openSessions.UnionWith(v.Snap.Cards.Select(c => c.Id));
         // the list itself is touched only when a project comes, goes or changes place
         var shown = _groupList.Children.OfType<Fold>().Select(e => (string)e.Tag).ToList();
         var wanted = groups.Select(g => g.Project).ToList();

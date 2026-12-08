@@ -31,6 +31,9 @@ public sealed class Settings
     /// <summary>False for a run that must leave no trace (a snapshot).</summary>
     bool _isSaved = true;
 
+    /// <summary>The defaults, never saved: a picture drawn the same on every machine.</summary>
+    public static Settings Fresh() => new() { _isSaved = false };
+
     public static Settings Load(bool isSaved = true)
     {
         Settings? s = null;

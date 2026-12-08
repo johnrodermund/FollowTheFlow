@@ -163,6 +163,8 @@ public static class Calc
     public static string Label(Card c, int indexInGroup)
     {
         var m = c.Model;
+        var tag = m.IndexOf('[');
+        if (tag > 0) m = m[..tag]; // "claude-opus-5-5[1m]": the context-size tag is not part of the name
         if (m.StartsWith("claude-", StringComparison.OrdinalIgnoreCase))
         {
             var parts = m[7..].Split('-');
@@ -200,6 +202,10 @@ public static class Area
     /// </summary>
     public static bool Overlaps((int L, int T, int R, int B) a, (int L, int T, int R, int B) b, int edge = 8) =>
         a.L < b.R - edge && b.L + edge < a.R && a.T < b.B - edge && b.T + edge < a.B;
+
+    /// <summary>Whether a point lies in one of the screens' work areas (left, top, right, bottom), not just the box around them all.</summary>
+    public static bool OnAnyScreen(double x, double y, IEnumerable<(double L, double T, double R, double B)> screens) =>
+        screens.Any(s => x >= s.L && x < s.R && y >= s.T && y < s.B);
 }
 
 public static class Fmt
