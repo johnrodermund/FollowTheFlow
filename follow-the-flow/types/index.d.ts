@@ -65,6 +65,9 @@ export type Card = {
   spent: Record<Phase, number>
   costUsd?: number
   contextPercent?: number
+  /** Tokens the last response was answered over, and the model's window, in tokens. */
+  contextTokens?: number
+  contextWindow?: number
   limits: Limit[]
   /** When `limits` were last reported by the API (not the heartbeat). */
   measuredAt?: number

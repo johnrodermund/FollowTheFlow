@@ -482,7 +482,7 @@ public sealed class FlowWindow : Window
         if (steps is not null) put(Pips(c.Tasks, steps, phaseInk), 3);
         if (c.ContextPercent is double ctx)
         {
-            var t = new TextBlock { Text = $"ctx {Math.Round(ctx)}%", Opacity = 0.7, Margin = new Thickness(8, 0, 0, 0) };
+            var t = new TextBlock { Text = $"ctx {Math.Round(ctx)}%", Opacity = 0.7, Margin = new Thickness(8, 0, 0, 0), ToolTip = ContextText(c) };
             if (ctx >= 80) t.Foreground = Ink.You;
             put(t, 4);
         }
@@ -550,7 +550,7 @@ public sealed class FlowWindow : Window
         p.Children.Add(Txt(string.Join(" · ", facts), dim: true, wrap: true));
         var more = new List<string> { c.Model };
         if (Calc.RamOf(v.Snap.Ram, c) is double mb) more.Add(Fmt.Gb(mb));
-        if (c.ContextPercent is double ctx) more.Add($"context {Math.Round(ctx)}%");
+        if (ContextText(c) is string context) more.Add(context);
         p.Children.Add(Txt(string.Join(" · ", more), dim: true));
         return p;
     }
@@ -660,6 +660,14 @@ public sealed class FlowWindow : Window
     }
 
     // ---- pieces ----
+
+    /// <summary>"context 108k of 200k tokens (54%)", or as much of it as the add-on sent.</summary>
+    static string? ContextText(Card c)
+    {
+        if (c.ContextPercent is not double pct) return null;
+        if (c.ContextTokens is double t && c.ContextWindow is double w) return $"context {Fmt.Tokens(t)} of {Fmt.Tokens(w)} tokens ({Math.Round(pct)}%)";
+        return $"context {Math.Round(pct)}%";
+    }
 
     static string OneLine(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 

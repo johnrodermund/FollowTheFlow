@@ -203,6 +203,10 @@ public class CoreTests
         Assert.Equal("435 MB", Fmt.Gb(435));
         Assert.Equal("1 wait", Fmt.Plural(1, "wait"));
         Assert.Equal("3 waits", Fmt.Plural(3, "wait"));
+        Assert.Equal("850", Fmt.Tokens(850));
+        Assert.Equal("108k", Fmt.Tokens(108_400));
+        Assert.Equal("1M", Fmt.Tokens(1_000_000));
+        Assert.Equal("1.5M", Fmt.Tokens(1_500_000));
     }
 
     static Card C(string id, string project, string phase = "idle", string model = "claude-opus-5-5", double modelMs = 0, double toolMs = 0) =>

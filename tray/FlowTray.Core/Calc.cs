@@ -216,7 +216,11 @@ public static class Fmt
     public static string Gb(double mb) =>
         mb >= 1024 ? (mb / 1024).ToString("0.0", CultureInfo.InvariantCulture) + " GB" : $"{Math.Round(mb)} MB";
 
-    public static string Usd(double usd) => "~$" + usd.ToString("0.00", CultureInfo.InvariantCulture);
+    /// <summary>A token count, short: 850, 108k, 1.5M.</summary>
+    public static string Tokens(double n) =>
+        n >= 1_000_000 ? (n / 1_000_000).ToString("0.#", CultureInfo.InvariantCulture) + "M"
+        : n >= 1000 ? $"{Math.Round(n / 1000)}k"
+        : $"{Math.Round(n)}";
 
     /// <summary>A clock time today, or with the weekday when on another day.</summary>
     public static string Clock(long epochMs, DateTime now)

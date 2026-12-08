@@ -524,8 +524,8 @@ export const register: Register = on => {
     await ensureCard($)
     await flush($, true)
 
+    // the pane opens only on /flow: the tray app shows the same without one in every session
     await $.command.register({ name: 'flow', description: 'Open the Flow pane (all sessions)' })
-    void $.ui.open({ id: PANE, title: 'Flow', placement: 'widget' })
 
     $.clock.every(FLUSH_MS, () => void flush($, false))
     $.clock.every(HEARTBEAT_MS, () => void flush($, true))
@@ -655,6 +655,8 @@ export const register: Register = on => {
       }
       card.costUsd = e.cost?.usd
       card.contextPercent = e.context.percent
+      card.contextTokens = e.context.tokens
+      card.contextWindow = e.context.window
       dirty = true
     }
     return next(e)
