@@ -56,6 +56,14 @@ public sealed class FlowWindow : Window
     // Which sessions are folded shut: kept for this run only, since sessions come and go.
     readonly HashSet<string> _foldedSessions = new();
     bool _isMoved;
+    // The folding parts are made once and kept: a redraw only changes what is
+    // inside them. Making them anew every refresh replayed their opening
+    // animation and lost a click that landed mid-refresh.
+    readonly Dictionary<string, Expander> _sections = new();
+    readonly Dictionary<string, TextBlock> _summaries = new();
+    readonly Dictionary<string, (Expander Ex, StackPanel Head, StackPanel Body)> _sessions = new();
+    readonly StackPanel _notices = new();
+    readonly StackPanel _sessionList = new();
 
     /// <summary>When the window last hid itself, so the tray click that caused it does not reopen it.</summary>
     public long HiddenAt { get; private set; }
@@ -103,6 +111,7 @@ public sealed class FlowWindow : Window
             DragMove();
         };
 
+        _body.Children.Add(_notices);
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _body };
         var root = new DockPanel();
         DockPanel.SetDock(header, Dock.Top);
@@ -154,37 +163,65 @@ public sealed class FlowWindow : Window
         if (v.NeedYou.Count > 0) _headline.Foreground = Ink.You;
         else _headline.ClearValue(TextBlock.ForegroundProperty); // back to the theme's own text colour
         _headline.Opacity = v.NeedYou.Count > 0 ? 1 : 0.75;
-        _body.Children.Clear();
+        _notices.Children.Clear();
 
         if (v.IsMissing)
         {
-            _body.Children.Add(Txt("No data from the Follow the Flow add-on yet. It appears once a Claude session with the add-on is running.", wrap: true, dim: true));
+            _notices.Children.Add(Txt("No data from the Follow the Flow add-on yet. It appears once a Claude session with the add-on is running.", wrap: true, dim: true));
+            foreach (var ex in _sections.Values) ex.Visibility = Visibility.Collapsed;
             return;
         }
-        if (v.Advice is not null) _body.Children.Add(Txt(v.Advice, brush: Ink.Bad, wrap: true, bottom: 6));
+        if (v.Advice is not null) _notices.Children.Add(Txt(v.Advice, brush: Ink.Bad, wrap: true, bottom: 6));
         foreach (var f in v.Filling)
         {
-            _body.Children.Add(Txt($"{Fmt.LimitName(f.Limit.Kind)} limit full ~{Fmt.Clock(f.Pace!.FullAt!.Value, v.Today)}, before it resets", brush: Ink.Bad, wrap: true, bottom: 6));
+            _notices.Children.Add(Txt($"{Fmt.LimitName(f.Limit.Kind)} limit full ~{Fmt.Clock(f.Pace!.FullAt!.Value, v.Today)}, before it resets", brush: Ink.Bad, wrap: true, bottom: 6));
         }
 
-        _body.Children.Add(Sessions(v));
-        _body.Children.Add(Usage(v));
-        _body.Children.Add(Totals(v));
-        _body.Children.Add(History(v));
-        _body.Children.Add(Memory(v));
+        // each takes its place in the window the first time it is drawn, in this order
+        Sessions(v);
+        Usage(v);
+        Totals(v);
+        History(v);
+        Memory(v);
     }
 
-    UIElement Sessions(View v)
+    void Sessions(View v)
     {
-        var panel = new StackPanel();
-        if (v.Snap.Cards.Count == 0) panel.Children.Add(Txt("No sessions reporting.", dim: true));
-        foreach (var c in v.Snap.Cards) panel.Children.Add(Session(v, c));
+        var ids = v.Snap.Cards.Select(c => c.Id).ToList();
+        foreach (var gone in _sessions.Keys.Except(ids).ToList())
+        {
+            _sessions.Remove(gone);
+            _foldedSessions.Remove(gone);
+        }
+        // the list itself is touched only when a session comes, goes or changes place
+        var shown = _sessionList.Children.OfType<Expander>().Select(e => (string)e.Tag).ToList();
+        if (!shown.SequenceEqual(ids) || _sessionList.Children.Count == 0)
+        {
+            _sessionList.Children.Clear();
+            if (ids.Count == 0) _sessionList.Children.Add(Txt("No sessions reporting.", dim: true));
+            foreach (var c in v.Snap.Cards) _sessionList.Children.Add(SessionPart(c.Id).Ex);
+        }
+        foreach (var c in v.Snap.Cards) Session(v, c);
         var working = v.Snap.Cards.Count(c => c.Phase is "model" or "tool");
-        return Section("sessions", "Sessions", $"{v.Snap.Cards.Count} open · {working} working", panel);
+        Section("sessions", "Sessions", $"{v.Snap.Cards.Count} open · {working} working", _sessionList);
     }
 
-    UIElement Session(View v, Card c)
+    (Expander Ex, StackPanel Head, StackPanel Body) SessionPart(string id)
     {
+        if (_sessions.TryGetValue(id, out var part)) return part;
+        var head = new StackPanel { Width = Inner - 40 };
+        var body = new StackPanel { Margin = new Thickness(0, 2, 0, 4) };
+        var ex = new Expander { Tag = id, Header = head, Content = body, IsExpanded = true, Margin = new Thickness(0, 0, 0, 4) };
+        ex.Expanded += (_, e) => { if (e.OriginalSource == ex) _foldedSessions.Remove(id); };
+        ex.Collapsed += (_, e) => { if (e.OriginalSource == ex) _foldedSessions.Add(id); };
+        return _sessions[id] = (ex, head, body);
+    }
+
+    void Session(View v, Card c)
+    {
+        var (_, head, body) = SessionPart(c.Id);
+        head.Children.Clear();
+        body.Children.Clear();
         var spent = Calc.Spent(c, v.Now);
         var isYou = c.Phase == "you";
 
@@ -192,12 +229,10 @@ public sealed class FlowWindow : Window
         name.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = Ink.Of(c.Phase), Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center });
         name.Children.Add(new TextBlock { Text = c.Project, FontWeight = FontWeights.SemiBold });
         if (isYou) name.Children.Add(new TextBlock { Text = "  needs you", Foreground = Ink.You, FontWeight = FontWeights.SemiBold });
-        var head = new StackPanel { Width = Inner - 40 };
         head.Children.Add(name);
         // one line in the header, whatever the command held
         head.Children.Add(Txt($"{string.Join(' ', c.Activity.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))} · {Fmt.Mins(v.Now - c.Since)}", dim: true, trim: true));
 
-        var body = new StackPanel { Margin = new Thickness(0, 2, 0, 4) };
         body.Children.Add(Txt(c.Activity, wrap: true));
         body.Children.Add(Txt($"for {Fmt.Mins(v.Now - c.Since)} · {c.Model}", dim: true));
 
@@ -231,14 +266,9 @@ public sealed class FlowWindow : Window
         if (c.ContextPercent is double ctx) facts.Add($"context {Math.Round(ctx)}%");
         if (c.CostUsd is double usd) facts.Add(Fmt.Usd(usd));
         if (facts.Count > 0) body.Children.Add(Txt(string.Join(" · ", facts), dim: true));
-
-        var ex = new Expander { Header = head, Content = body, IsExpanded = !_foldedSessions.Contains(c.Id), Margin = new Thickness(0, 0, 0, 4) };
-        ex.Expanded += (_, e) => { if (e.OriginalSource == ex) _foldedSessions.Remove(c.Id); };
-        ex.Collapsed += (_, e) => { if (e.OriginalSource == ex) _foldedSessions.Add(c.Id); };
-        return ex;
     }
 
-    UIElement Usage(View v)
+    void Usage(View v)
     {
         var panel = new StackPanel();
         if (v.Limits.Count == 0) panel.Children.Add(Txt("No reading yet.", dim: true));
@@ -254,10 +284,10 @@ public sealed class FlowWindow : Window
                 panel.Children.Add(Txt($"pace {Fmt.PaceRate(l.Kind, p.PerHour)} · ~{Math.Round(p.AtReset ?? 0)}% by reset", dim: true, bottom: 6));
         }
         var summary = string.Join(" · ", v.Limits.Select(x => $"{Fmt.LimitName(x.Limit.Kind)} {Math.Round(x.Limit.PercentUsed)}%"));
-        return Section("usage", "Plan usage", summary, panel);
+        Section("usage", "Plan usage", summary, panel);
     }
 
-    UIElement Totals(View v)
+    void Totals(View v)
     {
         var total = new Bucket();
         double waits = 0;
@@ -272,10 +302,10 @@ public sealed class FlowWindow : Window
         panel.Children.Add(Txt($"LLM {Fmt.Mins(total.Model)} · Tools {Fmt.Mins(total.Tool)} · You {Fmt.Mins(total.You)} · Idle {Fmt.Mins(total.Idle)}", dim: true));
         if (waits > 0) panel.Children.Add(Txt(WaitText(waits, total.You, null), dim: true));
         var s = Calc.Split(total.Model, total.Tool, total.You);
-        return Section("now", "Open sessions", s is null ? "" : $"LLM {s.Value.Model}% · you {s.Value.You}%", panel);
+        Section("now", "Open sessions", s is null ? "" : $"LLM {s.Value.Model}% · you {s.Value.You}%", panel);
     }
 
-    UIElement History(View v)
+    void History(View v)
     {
         var history = v.Snap.History;
         var panel = new StackPanel();
@@ -320,17 +350,18 @@ public sealed class FlowWindow : Window
         }
 
         var today = Calc.SumHistory(history, v.Today, 1).Total;
-        return Section("history", "History", $"today {Fmt.Mins(today.Active)} · {Fmt.Usd(today.CostUsd)}", panel);
+        Section("history", "History", $"today {Fmt.Mins(today.Active)} · {Fmt.Usd(today.CostUsd)}", panel);
     }
 
-    UIElement Memory(View v)
+    void Memory(View v)
     {
         var r = v.Snap.Ram;
         var panel = new StackPanel();
         if (r is null)
         {
             panel.Children.Add(Txt("No scan yet (every 30 s).", dim: true));
-            return Section("memory", "Memory", "", panel);
+            Section("memory", "Memory", "", panel);
+            return;
         }
         var low = Calc.IsRamLow(r);
         panel.Children.Add(Txt($"{Fmt.Gb(r.FreeMB)} free of {Fmt.Gb(r.TotalMB)}", brush: low ? Ink.Bad : null));
@@ -340,7 +371,7 @@ public sealed class FlowWindow : Window
             panel.Children.Add(Row(c.Project, Fmt.Gb(mb!.Value), dimLeft: true));
         }
         if (r.Gradle.Count > 0) panel.Children.Add(Row($"Gradle, {Fmt.Plural(r.Gradle.Count, "daemon")}", Fmt.Gb(r.Gradle.Mb), dimLeft: true));
-        return Section("memory", "Memory", $"{Fmt.Gb(r.FreeMB)} free", panel);
+        Section("memory", "Memory", $"{Fmt.Gb(r.FreeMB)} free", panel);
     }
 
     // ---- pieces ----
@@ -402,30 +433,41 @@ public sealed class FlowWindow : Window
         return row;
     }
 
-    /// <summary>A section that folds; whether it is folded is remembered between runs.</summary>
-    Expander Section(string key, string title, string summary, UIElement content)
+    /// <summary>
+    /// A section that folds; whether it is folded is remembered between runs.
+    /// Made on first use and kept: later calls change its summary and content.
+    /// </summary>
+    void Section(string key, string title, string summary, UIElement content)
     {
-        var head = new DockPanel { Width = Inner - 28 };
-        var sum = Txt(summary, dim: true, trim: true);
-        sum.Margin = new Thickness(8, 0, 0, 0);
-        DockPanel.SetDock(sum, Dock.Right);
-        head.Children.Add(sum);
-        head.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold });
+        if (!_sections.TryGetValue(key, out var ex))
+        {
+            var head = new DockPanel { Width = Inner - 28 };
+            var sum = Txt("", dim: true, trim: true);
+            sum.Margin = new Thickness(8, 0, 0, 0);
+            DockPanel.SetDock(sum, Dock.Right);
+            head.Children.Add(sum);
+            head.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold });
 
-        var ex = new Expander { Header = head, Content = content, IsExpanded = !_settings.Collapsed.Contains(key), Margin = new Thickness(0, 0, 0, 6) };
-        // a session folding inside this section raises the same events: only its own count
-        ex.Expanded += (_, e) =>
-        {
-            if (e.OriginalSource != ex) return;
-            _settings.Collapsed.Remove(key);
-            _settings.Save();
-        };
-        ex.Collapsed += (_, e) =>
-        {
-            if (e.OriginalSource != ex) return;
-            _settings.Collapsed.Add(key);
-            _settings.Save();
-        };
-        return ex;
+            var made = new Expander { Header = head, IsExpanded = !_settings.Collapsed.Contains(key), Margin = new Thickness(0, 0, 0, 6) };
+            // a session folding inside this section raises the same events: only its own count
+            made.Expanded += (_, e) =>
+            {
+                if (e.OriginalSource != made) return;
+                _settings.Collapsed.Remove(key);
+                _settings.Save();
+            };
+            made.Collapsed += (_, e) =>
+            {
+                if (e.OriginalSource != made) return;
+                _settings.Collapsed.Add(key);
+                _settings.Save();
+            };
+            _sections[key] = ex = made;
+            _summaries[key] = sum;
+            _body.Children.Add(made);
+        }
+        _summaries[key].Text = summary;
+        ex.Visibility = Visibility.Visible;
+        if (!ReferenceEquals(ex.Content, content)) ex.Content = content;
     }
 }

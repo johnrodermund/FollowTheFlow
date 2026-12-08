@@ -82,6 +82,40 @@ test('the app plan tool is tracked, and a wait is counted by kind', async ($, on
   expect(stored?.waits).toEqual({ count: 2, kinds: { 'permission prompt': 1, 'input needed': 1 } })
 })
 
+test('a session started in a spare folder takes the name of its project', async ($, on) => {
+  let stored: Card | undefined
+  let root = '/tmp/spare-d0WA8Y'
+  let repo: { root: string; remote: null; internal: false; name: null } | null = null
+  on('command.register', () => ({ value: { command: 'flow' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'client' } }))
+  on('clock.every', () => ({ value: undefined }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'sess-2' }))
+  on('session.cwd', () => ({ value: root }))
+  on('session.root', () => ({ value: root }))
+  on('session.repo', () => ({ value: repo }))
+  on('session.model', () => ({ value: 'opus' }))
+  on('session.info', () => ({ value: { transcriptPath: '/x/t.jsonl' } }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PID: '123' } }))
+  on('session.state', (_, e) => ({ status: e.status }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('store.set', (_, e) => {
+    if (e.key === 's:sess-2') stored = e.value as Card
+    return { value: undefined }
+  })
+
+  await $.session.start({ cwd: root, surface: 'desktop', isInteractive: true })
+  expect(stored?.project).toBe('spare-d0WA8Y')
+
+  // the app moves it into a worktree of the project: named after the main folder
+  root = 'C:\\work\\Buddy\\.claude\\worktrees\\fix-1'
+  repo = { root: 'C:\\work\\Buddy', remote: null, internal: false, name: null }
+  await $.turn.start({ text: 'hi', turnId: 't1' })
+  await $.session.state({ status: 'waiting', waitingFor: 'input needed' })
+  expect(stored?.project).toBe('Buddy')
+})
+
 test('the pane shows waits and the pace of a limit that fills before it resets', async ($, on) => {
   const t = Date.now()
   const limits = [

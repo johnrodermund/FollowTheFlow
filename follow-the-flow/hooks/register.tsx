@@ -263,6 +263,28 @@ async function flush($: EngineInterface, force: boolean) {
   }
 }
 
+/**
+ * The project's name: the repository's folder (a worktree's main one), else
+ * the session's root. Read again at each turn, since the desktop app starts
+ * sessions ahead of time in a `spare-…` folder and moves them to the project
+ * once one is picked.
+ */
+async function projectName($: EngineInterface): Promise<string> {
+  let root: string | undefined
+  try {
+    root = (await $.session.repo())?.root
+  } catch {
+    // no repository to ask about
+  }
+  try {
+    root ??= await $.session.root()
+  } catch {
+    // an engine without it: the working directory will do
+  }
+  root ??= await $.session.cwd()
+  return root.split(/[\\/]/).filter(Boolean).pop() ?? root
+}
+
 async function ensureCard($: EngineInterface) {
   if (card) return
   const id = await $.session.id()
@@ -271,11 +293,10 @@ async function ensureCard($: EngineInterface) {
     card = JSON.parse(JSON.stringify(saved)) as Card // a copy: the stored value is not ours to mutate
     return
   }
-  const cwd = await $.session.cwd()
   const t = Date.now()
   card = {
     id,
-    project: cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd,
+    project: await projectName($),
     model: await $.session.model(),
     phase: 'idle',
     activity: 'Idle',
@@ -526,6 +547,12 @@ export const register: Register = on => {
       setHelper(e.agentId, 'Thinking')
     } else if (card) {
       card.model = await $.session.model()
+      const project = await projectName($)
+      if (card && project !== card.project) {
+        // history already saved stays under the old name; what follows goes to this one
+        card.project = project
+        dirty = true
+      }
       if (inFlight === 0) applyPhase('model', thinking())
     }
     return next(e)

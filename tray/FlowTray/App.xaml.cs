@@ -54,6 +54,7 @@ public partial class App : Application
             _window.Unbound();
             _window.Render(Read());
             _window.Show();
+            _window.Render(Read()); // a second pass, as every later refresh is
             // once it has been laid out and drawn
             Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
             {
