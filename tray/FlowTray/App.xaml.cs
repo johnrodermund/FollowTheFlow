@@ -92,8 +92,13 @@ public partial class App : Application
             Autostart.Set(!Autostart.IsOn);
             startItem.Checked = Autostart.IsOn;
         };
+        var size = new WF.ToolStripMenuItem("Text size");
+        size.DropDownItems.Add("Larger  (Ctrl +)", null, (_, _) => _window.Zoom(_settings.Zoom + 0.1));
+        size.DropDownItems.Add("Smaller  (Ctrl -)", null, (_, _) => _window.Zoom(_settings.Zoom - 0.1));
+        size.DropDownItems.Add("Default  (Ctrl 0)", null, (_, _) => _window.Zoom(FlowWindow.DefaultZoom));
         var menu = new WF.ContextMenuStrip();
         menu.Items.Add("Open", null, (_, _) => _window.ShowNow());
+        menu.Items.Add(size);
         menu.Items.Add(_pinItem);
         menu.Items.Add(startItem);
         menu.Items.Add(new WF.ToolStripSeparator());

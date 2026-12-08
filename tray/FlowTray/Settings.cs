@@ -13,6 +13,8 @@ public sealed class Settings
     public bool IsOpen { get; set; }
     /// <summary>The sections folded shut, by key.</summary>
     public HashSet<string> Collapsed { get; set; } = new();
+    /// <summary>How large the popup draws, text and all: 1 is the base size.</summary>
+    public double Zoom { get; set; } = FlowWindow.DefaultZoom;
     /// <summary>The sections top to bottom, by key, as last dragged.</summary>
     public List<string> SectionOrder { get; set; } = new();
     /// <summary>Where the window was last placed and how big, once moved or resized; null for its corner.</summary>

@@ -46,8 +46,9 @@ claude plugin update follow-the-flow@follow-the-flow-local
   - **Memory** shows one bar split by Claude, Docker, Browsers, Java, Windows and Other (the tray reads Windows' process list every 30 seconds), then memory per session.
   - **History**: a 35-day chart; today, 7 and 30 days; projects.
   - Sections fold and stay as you left them. Drag a section by its grip (⠇⠇) to reorder it. Drag the window by its header and resize it from any edge; it remembers both. Double-click the header to send it back to its corner.
+  - **Text size:** Ctrl + mouse wheel, or Ctrl + plus / minus (Ctrl 0 for the default), over the popup; or **Text size** in the tray icon's menu. The window widens with it.
 - **Staying on top:** it stays above other windows while you work elsewhere. When the window you switch to lies over the popup (a maximised app on the same screen, say), the popup drops behind that one, and comes back on top when you move to a window that does not. **Always on top** keeps it above everything.
-- **Right-click menu:** Open, Always on top, Start when I sign in, Exit.
+- **Right-click menu:** Open, Text size, Always on top, Start when I sign in, Exit.
 - **Pace trail:** it keeps its own trail of limit readings in `%LOCALAPPDATA%\FollowTheFlow`, so the pace survives sessions closing.
 
 Build and run (needs the .NET 10 SDK):

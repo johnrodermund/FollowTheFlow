@@ -118,7 +118,8 @@ public sealed class FlowWindow : Window
 {
     const int ChartDays = 35;
     const int MaxPips = 12;
-    const double DefaultWidth = 360;
+    const double DefaultWidth = 320; // at zoom 1
+    public const double MinZoom = 0.8, MaxZoom = 2.0, DefaultZoom = 1.15;
     static readonly string[] SectionKeys = ["sessions", "memory", "history"];
 
     readonly Settings _settings;
@@ -136,6 +137,7 @@ public sealed class FlowWindow : Window
     readonly Dictionary<string, Fold> _sections = new();
     readonly Dictionary<string, TextBlock> _summaries = new();
     readonly Dictionary<string, (Fold Ex, Grid Head, StackPanel Rows)> _groups = new(StringComparer.OrdinalIgnoreCase);
+    readonly ScaleTransform _zoom = new(1, 1);
     readonly StackPanel _notices = new();
     readonly StackPanel _groupList = new();
     // a section header pressed and maybe about to be dragged
@@ -149,7 +151,9 @@ public sealed class FlowWindow : Window
         _settings = settings;
         Title = "Claude Flow";
         FontSize = 11.5;
-        Width = settings.Width ?? DefaultWidth;
+        settings.Zoom = Math.Clamp(settings.Zoom, MinZoom, MaxZoom);
+        _zoom.ScaleX = _zoom.ScaleY = settings.Zoom;
+        Width = settings.Width ?? DefaultWidth * settings.Zoom;
         MinWidth = 260;
         MinHeight = 120;
         if (settings.Height is double h) Height = h;
@@ -214,7 +218,7 @@ public sealed class FlowWindow : Window
 
         _body.Children.Add(_notices);
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _body };
-        var root = new DockPanel();
+        var root = new DockPanel { LayoutTransform = _zoom }; // the whole popup scales, text and bars alike
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(header);
         root.Children.Add(scroll);
@@ -223,6 +227,27 @@ public sealed class FlowWindow : Window
         SizeChanged += (_, _) => { if (!_isMoved) Place(); };
         Activated += (_, _) => RestackSoon();
         Closing += (_, e) => { e.Cancel = true; HideNow(); }; // Alt+F4 hides; Exit is in the tray menu
+        // Ctrl + wheel, or Ctrl + plus / minus / 0, sets the size
+        PreviewMouseWheel += (_, e) =>
+        {
+            if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
+            Zoom(_settings.Zoom + (e.Delta > 0 ? 0.1 : -0.1));
+            e.Handled = true;
+        };
+        PreviewKeyDown += (_, e) =>
+        {
+            if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
+            double? to = e.Key switch
+            {
+                Key.OemPlus or Key.Add => _settings.Zoom + 0.1,
+                Key.OemMinus or Key.Subtract => _settings.Zoom - 0.1,
+                Key.D0 or Key.NumPad0 => DefaultZoom,
+                _ => null,
+            };
+            if (to is not double z) return;
+            Zoom(z);
+            e.Handled = true;
+        };
         SourceInitialized += (_, _) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(OnMessage);
     }
 
@@ -246,6 +271,20 @@ public sealed class FlowWindow : Window
         return IntPtr.Zero;
     }
 
+    /// <summary>Sets how large the popup draws; the window widens or narrows with it, so rows keep their room.</summary>
+    public void Zoom(double zoom)
+    {
+        var z = Math.Round(Math.Clamp(zoom, MinZoom, MaxZoom), 2);
+        if (z == _settings.Zoom) return;
+        var right = Left + ActualWidth;
+        Width = Math.Max(MinWidth, ActualWidth * z / _settings.Zoom);
+        if (_isMoved) Left = right - Width; // grows to the left, as it sits by the right edge
+        _settings.Zoom = z;
+        _zoom.ScaleX = _zoom.ScaleY = z;
+        _settings.Width = Width;
+        _settings.Save();
+    }
+
     static bool IsOnScreen(double left, double top)
     {
         var v = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop, SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight);
@@ -256,7 +295,7 @@ public sealed class FlowWindow : Window
     public void Unbound()
     {
         MaxHeight = double.PositiveInfinity;
-        Width = DefaultWidth;
+        Width = DefaultWidth * _settings.Zoom;
         SizeToContent = SizeToContent.Height;
         _isMoved = false;
     }
