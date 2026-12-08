@@ -2,3 +2,7 @@
 follow-the-flow/.claude-plugin/types/
 node_modules/
 *.log
+# .NET build output of the tray app
+tray/**/bin/
+tray/**/obj/
+tray/publish/

@@ -79,6 +79,17 @@ Asked for after a review on 2026-12-07.
 - **Waits:** each card counts its stops for the user, by what it waited on (`waits.count`, `waits.kinds`); the time is the existing `spent.you`. The pane shows count, average wait and permission prompts per session and overall. History buckets gain optional `waits` and `prompts`, so older buckets still read.
 - **Pace:** each card keeps a short trail of limit readings (`burn`, up to 30 per window, 6 hours). The pane merges every session's trail (the limit is the account's), drops readings from before a reset, and needs 10 minutes of rising readings. Rate is taken over the last hour of use for the 5-hour window and six hours for the weekly one. It shows `%/h` or `%/day`, then either a warning with the time the limit fills (if before the reset) or the percentage expected by the reset. The widget shows only the warning. The trail is lost when its session closes (my call: no extra shared-store writes).
 
+## Tray app (v0.1) — asked for and built 2026-12-08
+
+The user asked for a Windows app / tray icon with the same or more information, collapsible. This reverses the earlier "all in Claude" choice (approach A) in part: the pane and widget stay, and the tray app is a second view.
+
+- **Split:** the add-on stays the only collector. The tray app (`tray/`, .NET 10, WPF window plus a Windows Forms tray icon) only reads the store file the engine keeps for the add-on, `~/.claude/plugins/store/follow-the-flow_*.json`, a flat JSON object of the same keys (`s:`, `h:`, `ram`). It polls every 2 s, takes the most recently written matching file, and keeps its last good reading when it catches the file half written.
+- **Risk accepted (my call):** the store file's place and layout are the engine's own, not a promised interface. If an engine update moves it, the app shows "Add-on data not found"; the fix would be for the add-on to write its own snapshot file.
+- **Tray light:** needs-you (orange, with a count) over a warning (red "!") over working (blue) over idle (grey). A balloon is shown once when a warning begins (memory low, or a limit set to fill before its reset). The add-on already notifies for "needs you", so the app does not.
+- **Window:** a 380-wide column at the bottom right; hides on losing focus unless "Keep open" is on; sections fold and are remembered in `%LOCALAPPDATA%\FollowTheFlow\settings.json`. Session cards fold too, for the run only.
+- **More than the pane:** a 35-day stacked chart, 30-day totals, per-project time and cost, per-session memory list, and a limit trail of its own (24 h, `trail.json`) merged with the sessions' trails.
+- **Not built:** focusing a session from the app (no API for it), an installer, an icon file. "Start when I sign in" writes one value under the user's Run key, only when ticked.
+
 ## Left to the builder
 
 - Wording and layout details of the History section.

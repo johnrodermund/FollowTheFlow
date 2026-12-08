@@ -28,7 +28,30 @@ claude plugin marketplace update follow-the-flow-local
 claude plugin update follow-the-flow@follow-the-flow-local
 ```
 
+## Tray app (Windows)
+
+`tray/` holds Claude Flow, a small Windows program that shows the same data outside Claude: a tray icon and a popup with sections that fold. It only reads the add-on's store file (`~/.claude/plugins/store/follow-the-flow_*.json`), so the add-on must be installed, and it never touches a session.
+
+- **Tray icon:** grey when all sessions are idle, blue when one is working, orange with a count when sessions need you, red "!" when memory is low or a limit would fill before it resets. Hover for the headline and limits.
+- **Popup:** left-click the icon. Sessions, Plan usage, Open sessions, History (35-day chart; today, 7 and 30 days; projects) and Memory each fold, and stay as you left them. It hides when you click elsewhere unless **Keep open** is on, and can then be dragged anywhere.
+- **Right-click menu:** Open, Keep open, Start when I sign in, Exit.
+- **Pace trail:** it keeps its own trail of limit readings in `%LOCALAPPDATA%\FollowTheFlow`, so the pace survives sessions closing.
+
+Build and run (needs the .NET 10 SDK):
+
+```powershell
+dotnet publish tray\FlowTray -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -o tray\publish
+```
+
+```powershell
+tray\publish\FlowTray.exe
+```
+
+Tests: `dotnet test tray\FlowTray.Tests`. To draw the window into a picture without opening it: `FlowTray.exe --snapshot out.png` (add `--store <file>` to read another store file).
+
 ## Layout
+
+- `tray/FlowTray.Core`: reading the store file and the sums (no UI). `tray/FlowTray`: the tray icon and window. `tray/FlowTray.Tests`: tests of the core.
 
 - `follow-the-flow/hooks/register.tsx`: the hooks module (all logic and the panel).
 - `follow-the-flow/types/index.d.ts`: the shapes of the shared data.

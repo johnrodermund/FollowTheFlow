@@ -1,0 +1,75 @@
+using System.IO;
+using System.Text.Json;
+using Microsoft.Win32;
+
+namespace FlowTray;
+
+/// <summary>What the app remembers between runs, in %LOCALAPPDATA%\FollowTheFlow.</summary>
+public sealed class Settings
+{
+    /// <summary>Keep the window open when it loses focus.</summary>
+    public bool Pinned { get; set; }
+    /// <summary>The sections folded shut, by key.</summary>
+    public HashSet<string> Collapsed { get; set; } = new();
+
+    public static string Folder =>
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FollowTheFlow");
+
+    static string File => Path.Combine(Folder, "settings.json");
+
+    /// <summary>False for a run that must leave no trace (a snapshot).</summary>
+    bool _isSaved = true;
+
+    public static Settings Load(bool isSaved = true)
+    {
+        Settings? s = null;
+        try
+        {
+            if (System.IO.File.Exists(File)) s = JsonSerializer.Deserialize<Settings>(System.IO.File.ReadAllText(File));
+        }
+        catch (Exception e) when (e is IOException or JsonException)
+        {
+            // unreadable: the defaults
+        }
+        s ??= new Settings();
+        s._isSaved = isSaved;
+        return s;
+    }
+
+    public void Save()
+    {
+        if (!_isSaved) return;
+        try
+        {
+            Directory.CreateDirectory(Folder);
+            System.IO.File.WriteAllText(File, JsonSerializer.Serialize(this));
+        }
+        catch (IOException)
+        {
+            // kept for this run only
+        }
+    }
+}
+
+/// <summary>Start at sign-in: one value under the user's own Run key, set only from the tray menu.</summary>
+public static class Autostart
+{
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string Name = "FollowTheFlow";
+
+    public static bool IsOn
+    {
+        get
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
+            return key?.GetValue(Name) is string;
+        }
+    }
+
+    public static void Set(bool on)
+    {
+        using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+        if (on) key.SetValue(Name, $"\"{Environment.ProcessPath}\"");
+        else key.DeleteValue(Name, false);
+    }
+}

@@ -1,0 +1,195 @@
+using FlowTray.Core;
+
+namespace FlowTray.Tests;
+
+public class CoreTests
+{
+    const long Min = 60_000;
+    const long Now = 1_800_000_000_000;
+
+    static Sample S(long minutesAgo, double pct) => new() { At = Now - minutesAgo * Min, Pct = pct };
+
+    static string Iso(long epochMs) => DateTimeOffset.FromUnixTimeMilliseconds(epochMs).ToString("o");
+
+    [Fact]
+    public void Parse_reads_cards_history_and_ram_and_drops_stale_sessions()
+    {
+        var json = $$"""
+        {
+          "scanner": { "id": "a", "until": 1 },
+          "ram": { "perPid": { "10": 435 }, "totalMB": 23872, "freeMB": 12887, "gradle": { "count": 1, "mb": 900 }, "at": 5 },
+          "h:2026-12-07": { "Piano": { "model": 1000, "tool": 500, "you": 0, "idle": 9, "costUsd": 1.5 } },
+          "s:b": { "id": "b", "project": "Zeta", "phase": "model", "updatedAt": {{Now}}, "spent": { "model": 5 } },
+          "s:a": { "id": "a", "project": "Alpha", "phase": "you", "waitingFor": "permission prompt", "updatedAt": {{Now - 1000}},
+                   "pid": "10", "waits": { "count": 2, "kinds": { "permission prompt": 2 } },
+                   "tasks": [{ "id": "1", "subject": "One", "status": "in_progress" }] },
+          "s:old": { "id": "old", "project": "Gone", "phase": "idle", "updatedAt": {{Now - 91_000}} },
+          "s:odd": "not a card"
+        }
+        """;
+
+        var snap = StoreReader.Parse(json, Now);
+
+        Assert.Equal(["Alpha", "Zeta"], snap.Cards.Select(c => c.Project)); // needs-you first, stale and odd ones out
+        Assert.Equal(2, snap.Cards[0].Waits!.Kinds["permission prompt"]);
+        Assert.Equal("One", snap.Cards[0].Tasks[0].Subject);
+        Assert.Equal(12887, snap.Ram!.FreeMB);
+        Assert.Equal(435, Calc.RamOf(snap.Ram, snap.Cards[0]));
+        Assert.Equal(1500, snap.History["2026-12-07"]["Piano"].Active);
+        Assert.Equal(0, snap.History["2026-12-07"]["Piano"].Waits); // a bucket saved before waits were counted
+    }
+
+    [Fact]
+    public void Spent_counts_the_running_phase_up_to_now()
+    {
+        var c = new Card { Phase = "tool", Since = Now - 4 * Min, Spent = new() { ["model"] = 6 * Min, ["tool"] = Min } };
+
+        var spent = Calc.Spent(c, Now);
+
+        Assert.Equal(5 * Min, spent.Tool);
+        Assert.Equal((55, 45, 0), Calc.Split(spent.Model, spent.Tool, spent.You));
+        Assert.Null(Calc.Split(0, 0, 0));
+    }
+
+    [Fact]
+    public void Pace_warns_when_the_limit_fills_before_it_resets()
+    {
+        // 20 points in 40 minutes is 30 an hour: the last 30 points take an hour
+        var limit = new Limit { Kind = "five_hour", PercentUsed = 70, ResetsAt = Iso(Now + 240 * Min) };
+        var trail = new[] { S(300, 95), S(41, 50), S(1, 70) }; // 95 is from before the reset
+
+        var pace = Calc.PaceOf(trail, limit, Now);
+
+        Assert.Equal(30, pace!.PerHour, 3);
+        Assert.Equal(Now + 59 * Min, pace.FullAt);
+        Assert.Null(pace.AtReset);
+    }
+
+    [Fact]
+    public void Pace_says_where_the_limit_stands_at_reset_when_it_does_not_fill()
+    {
+        // 2 points in 2 hours is 24 a day: 44% when it resets a day on
+        var limit = new Limit { Kind = "seven_day", PercentUsed = 20, ResetsAt = Iso(Now + 24 * 60 * Min) };
+
+        var pace = Calc.PaceOf([S(121, 18), S(1, 20)], limit, Now);
+
+        Assert.Null(pace!.FullAt);
+        Assert.Equal(44, pace.AtReset!.Value, 0);
+        Assert.Equal("+24%/day", Fmt.PaceRate("seven_day", pace.PerHour));
+    }
+
+    [Fact]
+    public void Pace_is_silent_on_a_short_flat_or_stale_trail()
+    {
+        var limit = new Limit { Kind = "five_hour", PercentUsed = 12 };
+
+        Assert.Null(Calc.PaceOf([], limit, Now));
+        Assert.Null(Calc.PaceOf([S(3, 10), S(1, 12)], limit, Now)); // under ten minutes
+        Assert.Null(Calc.PaceOf([S(30, 12), S(1, 12)], limit, Now)); // not rising
+        Assert.Null(Calc.PaceOf([S(200, 5), S(90, 12)], limit, Now)); // newest reading over an hour old
+    }
+
+    [Fact]
+    public void Trail_merges_sessions_with_the_kept_trail_without_repeats()
+    {
+        var a = new Card { Burn = new() { ["five_hour"] = [S(20, 10), S(5, 14)] } };
+        var b = new Card { Burn = new() { ["five_hour"] = [S(5, 14)] } };
+
+        var trail = Calc.Trail([a, b], [S(40, 8), S(20, 10)], "five_hour");
+
+        Assert.Equal([8, 10, 14], trail.Select(s => s.Pct));
+    }
+
+    [Fact]
+    public void TrailStore_keeps_changes_and_starts_over_when_the_window_resets()
+    {
+        var store = new TrailStore(null);
+        Limit[] at(double pct) => [new Limit { Kind = "five_hour", PercentUsed = pct }];
+
+        store.Note(at(10), Now - 30 * Min, Now);
+        store.Note(at(10), Now - 29 * Min, Now); // unchanged and under five minutes: skipped
+        store.Note(at(15), Now - 20 * Min, Now);
+        store.Note(at(15), Now - 20 * Min, Now); // the same reading again: skipped
+        Assert.Equal([10, 15], store.Of("five_hour").Select(s => s.Pct));
+
+        store.Note(at(2), Now - 10 * Min, Now); // fell: the window reset
+        Assert.Equal([2], store.Of("five_hour").Select(s => s.Pct));
+    }
+
+    [Fact]
+    public void TrailStore_survives_a_restart()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"flowtray-test-{Guid.NewGuid():N}", "trail.json");
+        try
+        {
+            new TrailStore(path).Note([new Limit { Kind = "seven_day", PercentUsed = 66 }], Now - Min, Now);
+
+            Assert.Equal(66, new TrailStore(path).Of("seven_day").Single().Pct);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(path)!, true);
+        }
+    }
+
+    [Fact]
+    public void RamAdvice_names_the_biggest_session_that_is_not_working()
+    {
+        var ram = new RamInfo { FreeMB = 1500, TotalMB = 16000, PerPid = new() { ["1"] = 900, ["2"] = 600, ["3"] = 300 } };
+        Card[] cards =
+        [
+            new() { Project = "Busy", Phase = "tool", Pid = "1" },
+            new() { Project = "Quiet", Phase = "idle", Pid = "2" },
+            new() { Project = "Small", Phase = "you", Pid = "3" },
+        ];
+
+        Assert.Equal("Memory low: 1.5 GB free. Consider closing Quiet (600 MB, idle)", Calc.RamAdvice(ram, cards));
+        Assert.Null(Calc.RamAdvice(new RamInfo { FreeMB = 8000, TotalMB = 16000 }, cards));
+    }
+
+    [Fact]
+    public void SumHistory_totals_the_days_asked_for_and_ranks_projects()
+    {
+        var today = new DateTime(2026, 12, 8);
+        var history = new Dictionary<string, Dictionary<string, Bucket>>
+        {
+            ["2026-12-08"] = new() { ["A"] = new() { Model = 10, CostUsd = 1, Waits = 2, Prompts = 1 } },
+            ["2026-12-07"] = new() { ["A"] = new() { Tool = 5 }, ["B"] = new() { Model = 40, You = 10 } },
+            ["2026-11-30"] = new() { ["C"] = new() { Model = 999 } }, // outside the week
+        };
+
+        var (total, projects) = Calc.SumHistory(history, today, 7);
+
+        Assert.Equal(65, total.Active);
+        Assert.Equal(2, total.Waits);
+        Assert.Equal(["B", "A"], projects.Select(p => p.Project));
+        Assert.Equal(15, projects[1].Sum.Active);
+        Assert.Equal(10, Calc.DayTotal(history, "2026-12-08").Active);
+    }
+
+    [Fact]
+    public void Light_puts_someone_waiting_above_a_warning_above_work()
+    {
+        Card[] waiting = [new() { Phase = "model" }, new() { Phase = "you" }];
+        Card[] working = [new() { Phase = "idle" }, new() { Phase = "tool" }];
+        Card[] idle = [new() { Phase = "idle" }];
+
+        Assert.Equal(Light.NeedsYou, Calc.LightOf(waiting, hasWarning: true));
+        Assert.Equal(Light.Warning, Calc.LightOf(working, hasWarning: true));
+        Assert.Equal(Light.Working, Calc.LightOf(working, hasWarning: false));
+        Assert.Equal(Light.Idle, Calc.LightOf(idle, hasWarning: false));
+        Assert.Equal(Light.Idle, Calc.LightOf([], hasWarning: false));
+    }
+
+    [Fact]
+    public void Formats_read_as_the_pane_does()
+    {
+        Assert.Equal("45s", Fmt.Brief(45_000));
+        Assert.Equal("2m", Fmt.Brief(2 * Min));
+        Assert.Equal("1h05", Fmt.Mins(65 * Min));
+        Assert.Equal("1.5 GB", Fmt.Gb(1536));
+        Assert.Equal("435 MB", Fmt.Gb(435));
+        Assert.Equal("1 wait", Fmt.Plural(1, "wait"));
+        Assert.Equal("3 waits", Fmt.Plural(3, "wait"));
+    }
+}

@@ -1,0 +1,243 @@
+﻿using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using FlowTray.Core;
+using D = System.Drawing;
+using WF = System.Windows.Forms;
+
+namespace FlowTray;
+
+/// <summary>
+/// A tray icon and a popup over the data the Follow the Flow add-on keeps in
+/// its store file. The app only reads that file; it never touches a session.
+///
+/// FlowTray.exe                      the tray app
+///   --store &lt;file&gt;                   read this store file instead of the live one
+///   --snapshot &lt;png&gt;                 draw the window once into a picture and exit
+/// </summary>
+public partial class App : Application
+{
+    const int RefreshMs = 2_000;
+    const long FindEveryMs = 30_000;
+
+    Settings _settings = new();
+    TrailStore _trail = new(null);
+    FlowWindow? _window;
+    WF.NotifyIcon? _tray;
+    WF.ToolStripMenuItem? _pinItem;
+    Mutex? _single;
+    DispatcherTimer? _timer;
+
+    string? _storeOverride;
+    string? _path;
+    long _pathAt;
+    Snapshot? _last;
+
+    string _iconKey = "";
+    IntPtr _iconHandle;
+    bool _wasRamLow;
+    readonly HashSet<string> _fillWarned = new();
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        var snapshotTo = Arg(e.Args, "--snapshot");
+        _storeOverride = Arg(e.Args, "--store");
+
+        if (snapshotTo is not null)
+        {
+            _settings = Settings.Load(isSaved: false);
+            _window = new FlowWindow(_settings);
+            _window.Unbound();
+            _window.Render(Read());
+            _window.Show();
+            // once it has been laid out and drawn
+            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            {
+                SavePicture(_window, snapshotTo);
+                Shutdown();
+            });
+            return;
+        }
+
+        _single = new Mutex(true, @"Local\FollowTheFlow.FlowTray", out var isFirst);
+        if (!isFirst)
+        {
+            Shutdown(); // already in the tray
+            return;
+        }
+
+        _settings = Settings.Load();
+        _trail = new TrailStore(Path.Combine(Settings.Folder, "trail.json"));
+        _window = new FlowWindow(_settings);
+        _window.IsVisibleChanged += (_, _) => Tick();
+
+        _pinItem = new WF.ToolStripMenuItem("Keep open") { Checked = _settings.Pinned };
+        _pinItem.Click += (_, _) => _window.SetPinned(!_settings.Pinned);
+        var startItem = new WF.ToolStripMenuItem("Start when I sign in") { Checked = Autostart.IsOn };
+        startItem.Click += (_, _) =>
+        {
+            Autostart.Set(!Autostart.IsOn);
+            startItem.Checked = Autostart.IsOn;
+        };
+        var menu = new WF.ContextMenuStrip();
+        menu.Items.Add("Open", null, (_, _) => _window.ShowNow());
+        menu.Items.Add(_pinItem);
+        menu.Items.Add(startItem);
+        menu.Items.Add(new WF.ToolStripSeparator());
+        menu.Items.Add("Exit", null, (_, _) => Shutdown());
+        menu.Opening += (_, _) => _pinItem.Checked = _settings.Pinned;
+
+        _tray = new WF.NotifyIcon { Visible = true, ContextMenuStrip = menu, Text = "Claude Flow" };
+        _tray.MouseClick += (_, me) =>
+        {
+            if (me.Button != WF.MouseButtons.Left) return;
+            if (_window.IsVisible) _window.HideNow();
+            // the click that took focus away has just hidden it: leave it hidden
+            else if (Environment.TickCount64 - _window.HiddenAt > 300) _window.ShowNow();
+        };
+
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(RefreshMs) };
+        _timer.Tick += (_, _) => Tick();
+        _timer.Start();
+        Tick();
+        if (_settings.Pinned) _window.ShowNow();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        if (_tray is not null)
+        {
+            _tray.Visible = false;
+            _tray.Dispose();
+        }
+        if (_iconHandle != IntPtr.Zero) DestroyIcon(_iconHandle);
+        _single?.Dispose();
+        base.OnExit(e);
+    }
+
+    static string? Arg(string[] args, string name)
+    {
+        var i = Array.IndexOf(args, name);
+        return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+    }
+
+    View Read()
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        if (_storeOverride is not null) _path = _storeOverride;
+        else if (_path is null || now - _pathAt > FindEveryMs)
+        {
+            _path = StoreReader.FindFile();
+            _pathAt = now;
+        }
+        // a file caught half written keeps the last good reading, with stale sessions dropped
+        var fresh = _path is null ? null : StoreReader.ReadFile(_path, now);
+        if (fresh is not null) _last = fresh;
+        else _last?.Cards.RemoveAll(c => now - c.UpdatedAt > StoreReader.StaleMs);
+        return View.Build(_last, _trail, now, DateTime.Now);
+    }
+
+    void Tick()
+    {
+        try
+        {
+            var view = Read();
+            UpdateTray(view);
+            if (_window is { IsVisible: true }) _window.Render(view);
+        }
+        catch (Exception e) when (e is IOException or InvalidOperationException)
+        {
+            // one bad reading: the next tick draws again
+        }
+    }
+
+    void UpdateTray(View v)
+    {
+        if (_tray is null) return;
+        var need = v.NeedYou.Count;
+        var badge = v.Light == Light.NeedsYou ? (need > 9 ? "9+" : need.ToString()) : v.Light == Light.Warning ? "!" : "";
+        var key = $"{v.Light}:{badge}";
+        if (key != _iconKey)
+        {
+            _iconKey = key;
+            var old = _iconHandle;
+            _tray.Icon = DrawIcon(v.Light, badge, out _iconHandle);
+            if (old != IntPtr.Zero) DestroyIcon(old);
+        }
+
+        var tip = $"Claude Flow: {v.Headline}";
+        var usage = string.Join(" · ", v.Limits.Select(l => $"{Fmt.LimitName(l.Limit.Kind)} {Math.Round(l.Limit.PercentUsed)}%"));
+        if (usage != "") tip += $"\n{usage}";
+        _tray.Text = tip.Length > 120 ? tip[..119] + "…" : tip; // Windows cuts a tray tip at 127
+
+        // one balloon when a warning begins, none while it lasts
+        var isRamLow = v.Advice is not null;
+        if (isRamLow && !_wasRamLow) _tray.ShowBalloonTip(8000, "Claude Flow", v.Advice!, WF.ToolTipIcon.Warning);
+        _wasRamLow = isRamLow;
+        var filling = v.Filling.Select(f => f.Limit.Kind).ToHashSet();
+        foreach (var f in v.Filling.Where(f => _fillWarned.Add(f.Limit.Kind)))
+        {
+            _tray.ShowBalloonTip(8000, "Claude Flow",
+                $"{Fmt.LimitName(f.Limit.Kind)} limit: at this pace full ~{Fmt.Clock(f.Pace!.FullAt!.Value, v.Today)}, before it resets.",
+                WF.ToolTipIcon.Warning);
+        }
+        _fillWarned.IntersectWith(filling);
+    }
+
+    /// <summary>A coloured disc: grey idle, blue working, orange with how many need you, red "!" on a warning.</summary>
+    static D.Icon DrawIcon(Light light, string badge, out IntPtr handle)
+    {
+        var color = light switch
+        {
+            Light.NeedsYou => D.Color.FromArgb(0xF2, 0x9D, 0x38),
+            Light.Warning => D.Color.FromArgb(0xE5, 0x53, 0x4B),
+            Light.Working => D.Color.FromArgb(0x4C, 0x8D, 0xF6),
+            _ => D.Color.FromArgb(0x8A, 0x8F, 0x98),
+        };
+        using var bmp = new D.Bitmap(32, 32);
+        using (var g = D.Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = D.Drawing2D.SmoothingMode.AntiAlias;
+            g.TextRenderingHint = D.Text.TextRenderingHint.AntiAliasGridFit;
+            using var fill = new D.SolidBrush(color);
+            g.FillEllipse(fill, 1, 1, 30, 30);
+            if (badge != "")
+            {
+                using var font = new D.Font("Segoe UI", badge.Length > 1 ? 13 : 18, D.FontStyle.Bold, D.GraphicsUnit.Pixel);
+                using var format = new D.StringFormat { Alignment = D.StringAlignment.Center, LineAlignment = D.StringAlignment.Center };
+                g.DrawString(badge, font, D.Brushes.White, new D.RectangleF(0, 0, 32, 32), format);
+            }
+        }
+        handle = bmp.GetHicon();
+        return D.Icon.FromHandle(handle);
+    }
+
+    static void SavePicture(FlowWindow window, string path)
+    {
+        var root = (FrameworkElement)window.Content;
+        var dpi = VisualTreeHelper.GetDpi(root);
+        var picture = new RenderTargetBitmap(
+            (int)Math.Ceiling(root.ActualWidth * dpi.DpiScaleX), (int)Math.Ceiling(root.ActualHeight * dpi.DpiScaleY),
+            dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+        // the window's own background is behind the content, not in it
+        var backed = new DrawingVisual();
+        using (var dc = backed.RenderOpen())
+        {
+            dc.DrawRectangle(window.Background ?? Brushes.White, null, new Rect(0, 0, root.ActualWidth, root.ActualHeight));
+            dc.DrawRectangle(new VisualBrush(root), null, new Rect(0, 0, root.ActualWidth, root.ActualHeight));
+        }
+        picture.Render(backed);
+        var png = new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(picture));
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        using var file = File.Create(path);
+        png.Save(file);
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool DestroyIcon(IntPtr handle);
+}

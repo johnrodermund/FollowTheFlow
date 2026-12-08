@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="FlowTray.Core/FlowTray.Core.csproj" />
+  <Project Path="FlowTray.Tests/FlowTray.Tests.csproj" />
+  <Project Path="FlowTray/FlowTray.csproj" />
+</Solution>
