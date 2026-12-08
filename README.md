@@ -14,10 +14,10 @@ It opens as a small widget in each session; expand it, or type `/flow`, for the 
 
 ## Install
 
-From this folder (uses the Claude Code that ships with the desktop app, or any `claude` 2.1.335 or newer):
+Clone this repository, then point Claude Code at the folder (uses the Claude Code that ships with the desktop app, or any `claude` 2.1.335 or newer):
 
 ```powershell
-claude plugin marketplace add C:\Users\user\ClaudeProjects\FollowTheFlow
+claude plugin marketplace add C:\path\to\FollowTheFlow
 claude plugin install follow-the-flow@follow-the-flow-local --scope user
 ```
 
