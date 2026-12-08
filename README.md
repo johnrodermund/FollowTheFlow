@@ -61,7 +61,7 @@ Tests: `dotnet test tray\FlowTray.Tests`. To draw the window into a picture with
 
 - `tray/FlowTray.Core`: reading the store file and the sums (no UI). `tray/FlowTray`: the tray icon and window. `tray/FlowTray.Tests`: tests of the core.
 
-- `follow-the-flow/hooks/register.tsx`: the hooks module (all logic and the panel).
+- `follow-the-flow/hooks/register.tsx`: the add-on's code (all logic and the panel). Claude Code calls this file a "hooks module" and loads it from the `hooks/` folder, but it is not the shell-command hooks of `settings.json`: nothing is added to your settings and no process is started per tool call. The code runs inside Claude Code and is told when a session starts, a turn starts, a tool is called or the session's state changes.
 - `follow-the-flow/types/index.d.ts`: the shapes of the shared data.
 - `.claude-plugin/marketplace.json`: makes this folder an install source.
 - `docs/superpowers/specs/`: the design.
