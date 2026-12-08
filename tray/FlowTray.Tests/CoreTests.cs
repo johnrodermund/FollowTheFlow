@@ -182,6 +182,18 @@ public class CoreTests
     }
 
     [Fact]
+    public void A_window_shares_the_popup_area_only_when_it_lies_over_it()
+    {
+        var popup = (L: 1528, T: 91, R: 1908, B: 1020);
+
+        Assert.True(Area.Overlaps(popup, (-8, -8, 1928, 1040))); // maximised on the same screen
+        Assert.True(Area.Overlaps(popup, (1200, 300, 1700, 800))); // partly over it
+        Assert.False(Area.Overlaps(popup, (0, 0, 1535, 1040))); // snapped beside it: only its unseen edge reaches in
+        Assert.False(Area.Overlaps(popup, (1920, 0, 3840, 1080))); // on the next screen
+        Assert.False(Area.Overlaps(popup, (-32000, -32000, -31840, -31972))); // minimised
+    }
+
+    [Fact]
     public void Formats_read_as_the_pane_does()
     {
         Assert.Equal("45s", Fmt.Brief(45_000));

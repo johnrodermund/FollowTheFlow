@@ -141,6 +141,17 @@ public static class Calc
     }
 }
 
+public static class Area
+{
+    /// <summary>
+    /// Whether two windows, each as left, top, right, bottom, lie over one
+    /// another by more than `edge` pixels. A window's rectangle reaches a few
+    /// pixels past what is drawn, so two windows side by side do not overlap.
+    /// </summary>
+    public static bool Overlaps((int L, int T, int R, int B) a, (int L, int T, int R, int B) b, int edge = 8) =>
+        a.L < b.R - edge && b.L + edge < a.R && a.T < b.B - edge && b.T + edge < a.B;
+}
+
 public static class Fmt
 {
     public static string Mins(double ms)

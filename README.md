@@ -33,8 +33,9 @@ claude plugin update follow-the-flow@follow-the-flow-local
 `tray/` holds Claude Flow, a small Windows program that shows the same data outside Claude: a tray icon and a popup with sections that fold. It only reads the add-on's store file (`~/.claude/plugins/store/follow-the-flow_*.json`), so the add-on must be installed, and it never touches a session.
 
 - **Tray icon:** grey when all sessions are idle, blue when one is working, orange with a count when sessions need you, red "!" when memory is low or a limit would fill before it resets. Hover for the headline and limits.
-- **Popup:** left-click the icon. Sessions, Plan usage, Open sessions, History (35-day chart; today, 7 and 30 days; projects) and Memory each fold, and stay as you left them. It hides when you click elsewhere unless **Keep open** is on, and can then be dragged anywhere.
-- **Right-click menu:** Open, Keep open, Start when I sign in, Exit.
+- **Popup:** left-click the icon to open or hide it. Memory, Sessions, Plan usage, Open sessions and History (35-day chart; today, 7 and 30 days; projects) each fold, and stay as you left them. Drag it by its header; double-click the header to send it back to its corner.
+- **Staying on top:** it stays above other windows while you work elsewhere. When the window you switch to lies over the popup (a maximised app on the same screen, say), the popup drops behind that one, and comes back on top when you move to a window that does not. **Always on top** keeps it above everything.
+- **Right-click menu:** Open, Always on top, Start when I sign in, Exit.
 - **Pace trail:** it keeps its own trail of limit readings in `%LOCALAPPDATA%\FollowTheFlow`, so the pace survives sessions closing.
 
 Build and run (needs the .NET 10 SDK):

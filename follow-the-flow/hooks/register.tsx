@@ -752,6 +752,19 @@ export const register: Register = on => {
         {advice && <Text>{advice}</Text>}
         <Text> </Text>
 
+        <Text bold>Memory</Text>
+        {r ? (
+          <Box flexDirection="column">
+            <Text>{`   ${gb(r.freeMB)} free of ${gb(r.totalMB)}`}</Text>
+            {r.gradle.count > 0 && (
+              <Text dimColor>{`   Gradle: ${r.gradle.count} daemon${r.gradle.count === 1 ? '' : 's'}, ${gb(r.gradle.mb)}`}</Text>
+            )}
+          </Box>
+        ) : (
+          <Text dimColor>   No scan yet (every 30 s)</Text>
+        )}
+        <Text> </Text>
+
         {cards.length === 0 && <Text dimColor>No sessions reporting yet.</Text>}
         {cards.map(c => {
           const spent = { ...c.spent, [c.phase]: c.spent[c.phase] + (t - c.since) }
@@ -824,19 +837,6 @@ export const register: Register = on => {
         {last7.top.map(([p, ms]) => (
           <Text dimColor>{clip(`   ${p} ${mins(ms)}`)}</Text>
         ))}
-        <Text> </Text>
-
-        <Text bold>Memory</Text>
-        {r ? (
-          <Box flexDirection="column">
-            <Text>{`   ${gb(r.freeMB)} free of ${gb(r.totalMB)}`}</Text>
-            {r.gradle.count > 0 && (
-              <Text dimColor>{`   Gradle: ${r.gradle.count} daemon${r.gradle.count === 1 ? '' : 's'}, ${gb(r.gradle.mb)}`}</Text>
-            )}
-          </Box>
-        ) : (
-          <Text dimColor>   No scan yet (every 30 s)</Text>
-        )}
       </Box>
     )
   })

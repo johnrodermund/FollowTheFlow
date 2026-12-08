@@ -7,8 +7,10 @@ namespace FlowTray;
 /// <summary>What the app remembers between runs, in %LOCALAPPDATA%\FollowTheFlow.</summary>
 public sealed class Settings
 {
-    /// <summary>Keep the window open when it loses focus.</summary>
-    public bool Pinned { get; set; }
+    /// <summary>Stay above every window, the one in the same part of the screen too.</summary>
+    public bool AlwaysOnTop { get; set; }
+    /// <summary>Whether the window was open when the app was last left, to open it again.</summary>
+    public bool IsOpen { get; set; }
     /// <summary>The sections folded shut, by key.</summary>
     public HashSet<string> Collapsed { get; set; } = new();
 

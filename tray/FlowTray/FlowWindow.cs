@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using FlowTray.Core;
@@ -42,7 +43,9 @@ static class Ink
 
 /// <summary>
 /// The popup: a narrow column of sections that fold, redrawn from each View.
-/// It hides when it loses focus unless "Keep open" is on.
+/// It stays above other windows while the person works elsewhere, and drops
+/// behind the window in front only when that window is in the same part of
+/// the screen ("Always on top" keeps it above that one too).
 /// </summary>
 public sealed class FlowWindow : Window
 {
@@ -52,7 +55,7 @@ public sealed class FlowWindow : Window
     readonly Settings _settings;
     readonly StackPanel _body = new() { Margin = new Thickness(12, 0, 12, 12) };
     readonly TextBlock _headline = new() { TextTrimming = TextTrimming.CharacterEllipsis, Opacity = 0.75 };
-    readonly ToggleButton _pin = new() { Content = "Keep open", FontSize = 11, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 0, 6, 0) };
+    readonly ToggleButton _pin = new() { Content = "Always on top", FontSize = 11, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 0, 6, 0) };
     // Which sessions are folded shut: kept for this run only, since sessions come and go.
     readonly HashSet<string> _foldedSessions = new();
     bool _isMoved;
@@ -65,8 +68,8 @@ public sealed class FlowWindow : Window
     readonly StackPanel _notices = new();
     readonly StackPanel _sessionList = new();
 
-    /// <summary>When the window last hid itself, so the tray click that caused it does not reopen it.</summary>
-    public long HiddenAt { get; private set; }
+    /// <summary>True while it sits behind the window in front, which is in the same part of the screen.</summary>
+    public bool IsCovered { get; private set; }
 
     public FlowWindow(Settings settings)
     {
@@ -88,14 +91,9 @@ public sealed class FlowWindow : Window
 
         var close = new Button { Content = "✕", FontSize = 11, Padding = new Thickness(8, 2, 8, 2), ToolTip = "Hide (the tray icon stays)" };
         close.Click += (_, _) => HideNow();
-        _pin.IsChecked = settings.Pinned;
-        _pin.ToolTip = "Stay open when another window is clicked";
-        _pin.Click += (_, _) =>
-        {
-            _settings.Pinned = _pin.IsChecked == true;
-            _settings.Save();
-            if (!_settings.Pinned) { _isMoved = false; Place(); }
-        };
+        _pin.IsChecked = settings.AlwaysOnTop;
+        _pin.ToolTip = "Stay above every window, even one in the same part of the screen";
+        _pin.Click += (_, _) => SetAlwaysOnTop(_pin.IsChecked == true);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 10, 10, 0) };
         buttons.Children.Add(_pin);
         buttons.Children.Add(close);
@@ -107,8 +105,15 @@ public sealed class FlowWindow : Window
         header.MouseLeftButtonDown += (_, e) =>
         {
             if (e.ButtonState != MouseButtonState.Pressed) return;
-            _isMoved = true; // stays where it was dragged to, until "Keep open" is turned off
+            if (e.ClickCount == 2)
+            {
+                _isMoved = false; // a double click sends it back to its corner
+                Place();
+                return;
+            }
+            _isMoved = true; // stays where it was dragged to
             DragMove();
+            Restack();
         };
 
         _body.Children.Add(_notices);
@@ -120,31 +125,71 @@ public sealed class FlowWindow : Window
         Content = new Border { BorderBrush = Ink.Idle, BorderThickness = new Thickness(1), Child = root };
 
         SizeChanged += (_, _) => { if (!_isMoved) Place(); };
-        Deactivated += (_, _) => { if (!_settings.Pinned) HideNow(); };
+        Activated += (_, _) => RestackSoon();
         Closing += (_, e) => { e.Cancel = true; HideNow(); }; // Alt+F4 hides; Exit is in the tray menu
     }
 
     /// <summary>For a picture of the whole window: as tall as its content, however long.</summary>
     public void Unbound() => MaxHeight = double.PositiveInfinity;
 
-    public void SetPinned(bool pinned)
+    public void SetAlwaysOnTop(bool on)
     {
-        _settings.Pinned = pinned;
+        _settings.AlwaysOnTop = on;
         _settings.Save();
-        _pin.IsChecked = pinned;
+        _pin.IsChecked = on;
+        Restack();
     }
 
-    public void ShowNow()
+    /// <param name="activate">False to open without taking the keyboard, as at startup.</param>
+    public void ShowNow(bool activate = true)
     {
+        ShowActivated = activate;
         Show();
         if (!_isMoved) Place();
-        Activate();
+        if (activate) Activate();
+        RestackSoon();
+        Remember(true);
     }
+
+    // After the window has been laid out: asking Windows to restack it while it
+    // is still being shown made it take the size of the not-yet-sized window.
+    void RestackSoon() => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, Restack);
 
     public void HideNow()
     {
-        HiddenAt = Environment.TickCount64;
         Hide();
+        IsCovered = false;
+        Remember(false);
+    }
+
+    void Remember(bool isOpen)
+    {
+        if (_settings.IsOpen == isOpen) return;
+        _settings.IsOpen = isOpen;
+        _settings.Save();
+    }
+
+    /// <summary>
+    /// Puts the window where it belongs among the others: above them all, or,
+    /// when the window in front shares its part of the screen, right behind
+    /// that one. Called when the window in front changes and on every refresh.
+    /// </summary>
+    public void Restack()
+    {
+        if (!IsVisible || !IsLoaded) return;
+        var me = new WindowInteropHelper(this).Handle;
+        if (me == IntPtr.Zero) return;
+        var front = Native.GetForegroundWindow();
+        IsCovered = !_settings.AlwaysOnTop && front != IntPtr.Zero && front != me && Native.SharesArea(me, front);
+        if (IsCovered)
+        {
+            Native.SetWindowPos(me, Native.NotTopmost, 0, 0, 0, 0, Native.KeepPlace);
+            Native.SetWindowPos(me, front, 0, 0, 0, 0, Native.KeepPlace); // right behind it
+        }
+        else
+        {
+            Native.SetWindowPos(me, Native.Topmost, 0, 0, 0, 0, Native.KeepPlace);
+        }
     }
 
     /// <summary>Bottom right of the work area, above the tray.</summary>
@@ -178,11 +223,11 @@ public sealed class FlowWindow : Window
         }
 
         // each takes its place in the window the first time it is drawn, in this order
+        Memory(v);
         Sessions(v);
         Usage(v);
         Totals(v);
         History(v);
-        Memory(v);
     }
 
     void Sessions(View v)

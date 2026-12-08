@@ -36,6 +36,10 @@ public partial class App : Application
     long _pathAt;
     Snapshot? _last;
 
+    // kept in fields: Windows calls these back for as long as the hooks stand
+    Native.WinEventProc? _onFrontChanged;
+    readonly List<IntPtr> _hooks = new();
+
     string _iconKey = "";
     IntPtr _iconHandle;
     bool _wasRamLow;
@@ -76,8 +80,8 @@ public partial class App : Application
         _window = new FlowWindow(_settings);
         _window.IsVisibleChanged += (_, _) => Tick();
 
-        _pinItem = new WF.ToolStripMenuItem("Keep open") { Checked = _settings.Pinned };
-        _pinItem.Click += (_, _) => _window.SetPinned(!_settings.Pinned);
+        _pinItem = new WF.ToolStripMenuItem("Always on top") { Checked = _settings.AlwaysOnTop };
+        _pinItem.Click += (_, _) => _window.SetAlwaysOnTop(!_settings.AlwaysOnTop);
         var startItem = new WF.ToolStripMenuItem("Start when I sign in") { Checked = Autostart.IsOn };
         startItem.Click += (_, _) =>
         {
@@ -90,22 +94,29 @@ public partial class App : Application
         menu.Items.Add(startItem);
         menu.Items.Add(new WF.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => Shutdown());
-        menu.Opening += (_, _) => _pinItem.Checked = _settings.Pinned;
+        menu.Opening += (_, _) => _pinItem.Checked = _settings.AlwaysOnTop;
 
         _tray = new WF.NotifyIcon { Visible = true, ContextMenuStrip = menu, Text = "Claude Flow" };
         _tray.MouseClick += (_, me) =>
         {
             if (me.Button != WF.MouseButtons.Left) return;
-            if (_window.IsVisible) _window.HideNow();
-            // the click that took focus away has just hidden it: leave it hidden
-            else if (Environment.TickCount64 - _window.HiddenAt > 300) _window.ShowNow();
+            // behind the window in front, a click brings it forward; in plain sight, it hides
+            if (_window.IsVisible && !_window.IsCovered) _window.HideNow();
+            else _window.ShowNow();
         };
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(RefreshMs) };
         _timer.Tick += (_, _) => Tick();
         _timer.Start();
         Tick();
-        if (_settings.Pinned) _window.ShowNow();
+        if (_settings.IsOpen) _window.ShowNow(activate: false);
+
+        // restack as soon as another window comes to the front, or one is moved or resized
+        _onFrontChanged = (_, _, _, _, _, _, _) => Dispatcher.BeginInvoke(DispatcherPriority.Background, () => _window.Restack());
+        foreach (var ev in new[] { Native.EventForeground, Native.EventMoveSizeEnd })
+        {
+            _hooks.Add(Native.SetWinEventHook(ev, ev, IntPtr.Zero, _onFrontChanged, 0, 0, 0));
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)
@@ -115,6 +126,7 @@ public partial class App : Application
             _tray.Visible = false;
             _tray.Dispose();
         }
+        foreach (var hook in _hooks) Native.UnhookWinEvent(hook);
         if (_iconHandle != IntPtr.Zero) DestroyIcon(_iconHandle);
         _single?.Dispose();
         base.OnExit(e);
@@ -148,7 +160,11 @@ public partial class App : Application
         {
             var view = Read();
             UpdateTray(view);
-            if (_window is { IsVisible: true }) _window.Render(view);
+            if (_window is { IsVisible: true })
+            {
+                _window.Render(view);
+                _window.Restack(); // a window maximised or moved over it since the last look
+            }
         }
         catch (Exception e) when (e is IOException or InvalidOperationException)
         {
