@@ -59,12 +59,16 @@ public partial class App : Application
             _window.Render(Read());
             _window.Show();
             _window.Render(Read()); // a second pass, as every later refresh is
-            // once it has been laid out and drawn
-            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            // once it has been laid out and drawn, and the sections have finished
+            // sliding open: a picture taken sooner caught them part way
+            var settled = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(800) };
+            settled.Tick += (_, _) =>
             {
+                settled.Stop();
                 SavePicture(_window, snapshotTo);
                 Shutdown();
-            });
+            };
+            settled.Start();
             return;
         }
 
