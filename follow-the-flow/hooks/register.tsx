@@ -560,10 +560,10 @@ export const register: Register = on => {
       return `🧠 ${p(m)}%  ⚙️ ${p(tl)}%  🙋 ${p(y)}%`
     }
 
-    const h = await read($, history)
+    const hist = await read($, history)
     const week = Array.from({ length: 7 }, (_, i) => dayKey(i))
-    const today = sumHistory(h, [week[0] ?? dayKey()])
-    const last7 = sumHistory(h, week)
+    const today = sumHistory(hist, [week[0] ?? dayKey()])
+    const last7 = sumHistory(hist, week)
     const histBlock = (name: string, b: Bucket) => {
       const act = b.model + b.tool + b.you
       return [
