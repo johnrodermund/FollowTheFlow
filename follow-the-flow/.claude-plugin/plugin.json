@@ -1,6 +1,6 @@
 {
   "name": "follow-the-flow",
-  "version": "0.4.1",
-  "description": "Spike: a pane showing what every Claude session is doing, plus plan usage",
+  "version": "0.5.0",
+  "description": "A pane showing what every Claude session is doing, how often it waits on you, and how fast your plan limits fill",
   "types": "./types/index.d.ts"
 }

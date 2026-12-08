@@ -31,8 +31,18 @@ export type RamInfo = {
   gradle: { count: number; mb: number }
 }
 
-/** One project's totals for one day: milliseconds per phase and API-equivalent dollars. */
-export type Bucket = Record<Phase, number> & { costUsd: number }
+/**
+ * One project's totals for one day: milliseconds per phase, API-equivalent
+ * dollars, and how often its sessions stopped to wait on the user (`prompts`:
+ * the permission prompts among those). Buckets saved before v0.5 have no counts.
+ */
+export type Bucket = Record<Phase, number> & { costUsd: number; waits?: number; prompts?: number }
+
+/** How often a session stopped to wait on the user; `kinds` counts by what it waited on. */
+export type Waits = { count: number; kinds: Record<string, number> }
+
+/** One reading of a plan limit: when, and the percentage used then. */
+export type Sample = { at: number; pct: number }
 
 /** Daily buckets by local date (YYYY-MM-DD), then by project. */
 export type History = Record<string, Record<string, Bucket>>
@@ -59,8 +69,12 @@ export type Card = {
   /** When `limits` were last reported by the API (not the heartbeat). */
   measuredAt?: number
   helpers: Helper[]
+  /** Stops to wait on the user since the session started; the time is `spent.you`. */
+  waits?: Waits
+  /** Recent plan-limit readings by window kind, oldest first, for the pace estimate. */
+  burn?: Record<string, Sample[]>
   /** What this session has already added to the daily history. */
-  committed?: { spent: Record<Phase, number>; costUsd: number }
+  committed?: { spent: Record<Phase, number>; costUsd: number; waits?: number; prompts?: number }
 }
 
 declare module 'claude-code' {

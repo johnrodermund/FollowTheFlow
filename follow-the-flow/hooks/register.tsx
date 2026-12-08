@@ -3,7 +3,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Bucket, Card, Helper, History, Phase, RamInfo, Task } from '../types'
+import type { Bucket, Card, Helper, History, Limit, Phase, RamInfo, Sample, Task } from '../types'
 
 const PANE = 'follow-the-flow'
 const PREFIX = 's:'
@@ -16,6 +16,13 @@ const HISTORY_MS = 60_000
 const HISTORY_PREFIX = 'h:'
 const HISTORY_DAYS = 35
 const NOTIFY_DELAY_MS = 10_000
+// No tick for this long means the machine slept: that time counts for no phase.
+const GAP_MS = 60_000
+const PROMPT = 'permission prompt'
+const BURN_KEEP_MS = 6 * 3_600_000
+const BURN_MAX = 30
+const BURN_EVERY_MS = 5 * 60_000
+const PACE_MIN_SPAN_MS = 10 * 60_000
 
 const board = atom({ plugin: 'follow-the-flow', key: 'board' } as const, [], {
   shape: 'board-3',
@@ -38,6 +45,9 @@ let lastRamAt = 0
 let pendingNotify: Promise<unknown> | undefined
 let lastHistoryJson = ''
 let lastHistoryRead = 0
+let lastTick = 0
+// The desktop app checks off the plan's last step itself when the turn ends.
+let isAppPlan = false
 
 const history = atom({ plugin: 'follow-the-flow', key: 'history' } as const, {}, {
   shape: 'history-1',
@@ -53,18 +63,23 @@ function dayKey(back = 0): string {
 // Adds what this session has not yet counted to today's bucket for its project.
 async function commitHistory($: EngineInterface) {
   if (!card) return
+  skipGap()
   const t = Date.now()
   const spent = { ...card.spent, [card.phase]: card.spent[card.phase] + (t - card.since) }
   const cost = card.costUsd ?? 0
+  const waits = card.waits?.count ?? 0
+  const prompts = card.waits?.kinds[PROMPT] ?? 0
   const prev = card.committed ?? { spent: emptySpent(), costUsd: 0 }
-  const delta: Bucket = {
+  const delta: Required<Bucket> = {
     model: Math.max(0, spent.model - prev.spent.model),
     tool: Math.max(0, spent.tool - prev.spent.tool),
     you: Math.max(0, spent.you - prev.spent.you),
     idle: Math.max(0, spent.idle - prev.spent.idle),
     costUsd: Math.max(0, cost - prev.costUsd),
+    waits: Math.max(0, waits - (prev.waits ?? 0)),
+    prompts: Math.max(0, prompts - (prev.prompts ?? 0)),
   }
-  if (delta.model + delta.tool + delta.you + delta.idle === 0 && delta.costUsd === 0) return
+  if (delta.model + delta.tool + delta.you + delta.idle + delta.waits === 0 && delta.costUsd === 0) return
   const key = HISTORY_PREFIX + dayKey()
   const project = card.project
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -77,11 +92,13 @@ async function commitHistory($: EngineInterface) {
       you: b.you + delta.you,
       idle: b.idle + delta.idle,
       costUsd: b.costUsd + delta.costUsd,
+      waits: (b.waits ?? 0) + delta.waits,
+      prompts: (b.prompts ?? 0) + delta.prompts,
     }
     const res = await $.store.set(key, day, { ifVersion: held.version })
     if (res.isSet) {
       if (card) {
-        card.committed = { spent, costUsd: cost }
+        card.committed = { spent, costUsd: cost, waits, prompts }
         dirty = true
       }
       return
@@ -111,7 +128,7 @@ async function readHistory($: EngineInterface) {
 
 /** Sums buckets across days and projects; also totals per project. */
 function sumHistory(h: History, days: string[]) {
-  const total: Bucket = { model: 0, tool: 0, you: 0, idle: 0, costUsd: 0 }
+  const total: Required<Bucket> = { model: 0, tool: 0, you: 0, idle: 0, costUsd: 0, waits: 0, prompts: 0 }
   const byProject: Record<string, number> = {}
   for (const d of days) {
     for (const [project, b] of Object.entries(h[d] ?? {})) {
@@ -120,6 +137,8 @@ function sumHistory(h: History, days: string[]) {
       total.you += b.you
       total.idle += b.idle
       total.costUsd += b.costUsd
+      total.waits += b.waits ?? 0
+      total.prompts += b.prompts ?? 0
       byProject[project] = (byProject[project] ?? 0) + b.model + b.tool + b.you
     }
   }
@@ -160,6 +179,9 @@ function field(e: unknown, name: string): string {
   return typeof v === 'string' ? v : ''
 }
 
+/** The desktop app's task list (`mcp__ccd_turn__update_plan`), which stands in for TodoWrite there. */
+const isPlanTool = (tool: string) => tool.endsWith('__update_plan')
+
 function describeTool(e: { tool: string }): string {
   const cmd = field(e, 'command').trim()
   const file = field(e, 'file_path').split(/[\\/]/).pop() ?? ''
@@ -185,14 +207,32 @@ function describeTool(e: { tool: string }): string {
     case 'Agent':
       return 'Starting a helper'
     default:
-      return `Tool: ${e.tool}`
+      return isPlanTool(e.tool) ? 'Updating the plan' : `Tool: ${e.tool}`
   }
+}
+
+/** Drops time the machine was asleep, seen as a tick that came over a minute late. */
+function skipGap() {
+  const t = Date.now()
+  const gap = lastTick > 0 ? t - lastTick : 0
+  lastTick = t
+  if (!card || gap < GAP_MS) return
+  card.since = Math.min(t, card.since + gap)
+  for (const h of card.helpers) h.since = Math.min(t, h.since + gap)
+  dirty = true
 }
 
 function applyPhase(phase: Phase, activity: string, waitingFor?: string) {
   if (!card) return
+  skipGap()
   const t = Date.now()
   card.spent[card.phase] += t - card.since
+  if (phase === 'you' && (card.phase !== 'you' || card.waitingFor !== waitingFor)) {
+    const waits = (card.waits ??= { count: 0, kinds: {} })
+    const kind = waitingFor ?? 'input needed'
+    waits.count++
+    waits.kinds[kind] = (waits.kinds[kind] ?? 0) + 1
+  }
   card.phase = phase
   card.activity = activity
   card.waitingFor = waitingFor
@@ -210,6 +250,7 @@ function setHelper(id: string, activity: string) {
 }
 
 async function flush($: EngineInterface, force: boolean) {
+  skipGap()
   if (!card || (!dirty && !force)) return
   dirty = false
   card.updatedAt = Date.now()
@@ -227,7 +268,7 @@ async function ensureCard($: EngineInterface) {
   const id = await $.session.id()
   const saved = await read($, savedCard)
   if (saved && saved.id === id) {
-    card = saved
+    card = JSON.parse(JSON.stringify(saved)) as Card // a copy: the stored value is not ours to mutate
     return
   }
   const cwd = await $.session.cwd()
@@ -317,7 +358,33 @@ async function scanRam($: EngineInterface) {
 // Task-list tools carry what each session will do next.
 function trackTasks(tool: string, input: Record<string, unknown>, ran: unknown) {
   if (!card) return
-  if (tool === 'TodoWrite' && Array.isArray(input.todos)) {
+  if (isPlanTool(tool)) {
+    isAppPlan = true
+    const status = (v: unknown): Task['status'] => (v === 'in_progress' || v === 'completed' ? v : 'pending')
+    if (Array.isArray(input.items)) {
+      // the whole plan, replacing the last one
+      card.tasks = (input.items as { content?: unknown; status?: unknown }[]).map((t, i) => ({
+        id: String(i + 1),
+        subject: String(t.content ?? ''),
+        status: status(t.status),
+      }))
+    } else {
+      const tasks = card.tasks.map(t => ({ ...t }))
+      const set = (n: unknown, to: Task['status']) => {
+        const task = typeof n === 'number' ? tasks[n - 1] : undefined // steps are numbered from 1
+        if (task) task.status = to
+      }
+      if (input.advance === true) {
+        set(tasks.findIndex(t => t.status === 'in_progress') + 1, 'completed')
+        set(tasks.findIndex(t => t.status === 'pending') + 1, 'in_progress')
+      }
+      if (Array.isArray(input.done)) for (const n of input.done) set(n, 'completed')
+      set(input.start, 'in_progress')
+      card.tasks = tasks
+    }
+    dirty = true
+  } else if (tool === 'TodoWrite' && Array.isArray(input.todos)) {
+    isAppPlan = false
     card.tasks = (input.todos as { content: string; status: Task['status']; activeForm?: string }[]).map((t, i) => ({
       id: String(i),
       subject: t.content,
@@ -352,6 +419,49 @@ function trackTasks(tool: string, input: Record<string, unknown>, ran: unknown) 
   }
 }
 
+// Keeps a short trail of each limit's readings; a falling percentage means the window reset.
+function noteBurn(limits: readonly Limit[]) {
+  if (!card) return
+  const t = Date.now()
+  const burn = (card.burn ??= {})
+  for (const l of limits) {
+    let list = burn[l.kind] ?? []
+    const last = list[list.length - 1]
+    if (last && l.percentUsed < last.pct) list = []
+    if (!last || list.length === 0 || last.pct !== l.percentUsed || t - last.at >= BURN_EVERY_MS) {
+      list = [...list, { at: t, pct: l.percentUsed }]
+    }
+    burn[l.kind] = list.filter(s => t - s.at <= BURN_KEEP_MS).slice(-BURN_MAX)
+  }
+}
+
+/**
+ * How fast a limit fills, from every session's readings of it (the limit is
+ * the account's): percent per hour over the last hour of use (six hours for
+ * the weekly one), and where that pace leads: `fullAt` when it fills before
+ * the window resets, else `atReset`, the percentage it would reach by then.
+ * Nothing without ten minutes of rising readings, or once the last is stale.
+ */
+function pace(cards: Card[], limit: Limit, t: number) {
+  const span = limit.kind === 'five_hour' ? 3_600_000 : BURN_KEEP_MS
+  let all: Sample[] = cards.flatMap(c => c.burn?.[limit.kind] ?? []).sort((a, b) => a.at - b.at)
+  for (let i = all.length - 1; i > 0; i--) {
+    if ((all[i]?.pct ?? 0) < (all[i - 1]?.pct ?? 0)) {
+      all = all.slice(i) // the window reset here
+      break
+    }
+  }
+  const last = all[all.length - 1]
+  if (!last || t - last.at > span) return undefined
+  const first = all.find(s => s.at >= last.at - span)
+  if (!first || last.at - first.at < PACE_MIN_SPAN_MS || last.pct <= first.pct) return undefined
+  const perMs = (last.pct - first.pct) / (last.at - first.at)
+  const fullAt = last.at + (100 - last.pct) / perMs
+  const reset = limit.resetsAt ? Date.parse(limit.resetsAt) : NaN
+  if (Number.isNaN(reset) || fullAt < reset) return { perHour: perMs * 3_600_000, fullAt }
+  return { perHour: perMs * 3_600_000, atReset: Math.min(100, last.pct + perMs * (reset - last.at)) }
+}
+
 function gb(mb: number) {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`
 }
@@ -376,7 +486,12 @@ function mins(ms: number) {
   return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}` : `${m}m`
 }
 
-function resetLabel(iso: string) {
+/** A wait's length: seconds under a minute, else as `mins`. */
+function brief(ms: number) {
+  return ms < 60_000 ? `${Math.round(ms / 1000)}s` : mins(ms)
+}
+
+function resetLabel(iso: string | number) {
   const d = new Date(iso)
   const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
   const sameDay = d.toDateString() === new Date().toDateString()
@@ -430,7 +545,7 @@ export const register: Register = on => {
     applyPhase('tool', what)
     try {
       const ran = await next(e)
-      if (e.tool === 'TodoWrite' || e.tool === 'TaskCreate' || e.tool === 'TaskUpdate') {
+      if (e.tool === 'TodoWrite' || e.tool === 'TaskCreate' || e.tool === 'TaskUpdate' || isPlanTool(e.tool)) {
         const input = ((e as unknown as { input?: Record<string, unknown> }).input ?? e) as Record<string, unknown>
         trackTasks(e.tool, input, ran)
       }
@@ -465,6 +580,10 @@ export const register: Register = on => {
       }
     } else if (e.status === 'idle') {
       inFlight = 0
+      if (card && isAppPlan && !card.tasks.some(x => x.status === 'pending')) {
+        // the app checks off the last step when the turn ends
+        card.tasks = card.tasks.map(x => (x.status === 'in_progress' ? { ...x, status: 'completed' } : x))
+      }
       applyPhase('idle', 'Idle (turn finished)')
     } else if (card && (card.phase === 'you' || card.phase === 'idle')) {
       // back to busy, e.g. a permission was granted mid tool call
@@ -504,6 +623,7 @@ export const register: Register = on => {
     if (card) {
       if (e.rateLimits.length > 0) {
         card.limits = e.rateLimits.map(r => ({ kind: r.kind, percentUsed: r.percentUsed, resetsAt: r.resetsAt }))
+        noteBurn(card.limits)
         card.measuredAt = Date.now()
       }
       card.costUsd = e.cost?.usd
@@ -542,6 +662,12 @@ export const register: Register = on => {
         total[p] += c.spent[p] + (c.phase === p ? t - c.since : 0)
       }
     }
+    const waitCount = cards.reduce((n, c) => n + (c.waits?.count ?? 0), 0)
+    const waitLine = (count: number, youMs: number) => `🙋 ${count} wait${count === 1 ? '' : 's'} · avg ${brief(youMs / count)}`
+    const paces = (latest?.limits ?? []).map(l => ({ l, p: pace(cards, l, t) }))
+    const paceLine = (kind: string, perHour: number) =>
+      kind === 'seven_day' ? `pace +${(perHour * 24).toFixed(0)}%/day` : `pace +${perHour.toFixed(0)}%/h`
+    const filling = paces.find(x => x.p?.fullAt !== undefined)
     const needYou = cards.filter(c => c.phase === 'you')
     const usageShort = latest
       ? latest.limits.map(l => `${label(l.kind)} ${Math.round(l.percentUsed)}%`).join(' · ')
@@ -551,7 +677,7 @@ export const register: Register = on => {
     const ramOf = (c: Card) => (r && c.pid ? r.perPid[c.pid] : undefined)
 
     // Laid out for a narrow, tall column: short stacked lines, long text clipped.
-    const width = Math.max(24, (e.viewport?.columns ?? 40) - 2)
+    const width = Math.max(20, e.props.bodyColumns || 40)
     const clip = (s: string, room = width) => (s.length > room ? `${s.slice(0, Math.max(1, room - 1))}…` : s)
     const triple = (m: number, tl: number, y: number) => {
       const act = m + tl + y
@@ -564,12 +690,14 @@ export const register: Register = on => {
     const week = Array.from({ length: 7 }, (_, i) => dayKey(i))
     const today = sumHistory(hist, [week[0] ?? dayKey()])
     const last7 = sumHistory(hist, week)
-    const histBlock = (name: string, b: Bucket) => {
+    const histBlock = (name: string, b: Required<Bucket>) => {
       const act = b.model + b.tool + b.you
-      return [
+      const rows = [
         `${name} · ${mins(act)} · ~$${b.costUsd.toFixed(2)}`,
         `   ${act > 0 ? triple(b.model, b.tool, b.you) : 'nothing saved yet'}`,
       ]
+      if (b.waits > 0) rows.push(`   ${waitLine(b.waits, b.you)}`, `   ${b.prompts} permission prompt${b.prompts === 1 ? '' : 's'}`)
+      return rows
     }
 
     const headline =
@@ -583,6 +711,9 @@ export const register: Register = on => {
           <Text bold>{clip(headline)}</Text>
           <Text>{triple(total.model, total.tool, total.you)}</Text>
           <Text dimColor>{clip(usageShort)}</Text>
+          {filling?.p?.fullAt !== undefined && (
+            <Text>{clip(`⚠️ ${label(filling.l.kind)} full ~${resetLabel(filling.p.fullAt)}`)}</Text>
+          )}
           {advice && <Text>{clip(advice)}</Text>}
         </Box>
       )
@@ -602,6 +733,8 @@ export const register: Register = on => {
           const cur = tasks.find(x => x.status === 'in_progress')
           const nxt = tasks.find(x => x.status === 'pending')
           const done = tasks.filter(x => x.status === 'completed').length
+          const waits = c.waits
+          const prompts = waits?.kinds[PROMPT] ?? 0
           const facts = [
             mb !== undefined ? gb(mb) : undefined,
             c.contextPercent !== undefined ? `ctx ${Math.round(c.contextPercent)}%` : undefined,
@@ -622,6 +755,11 @@ export const register: Register = on => {
                 </Box>
               ))}
               <Text dimColor>{`   ${triple(spent.model, spent.tool, spent.you)}`}</Text>
+              {waits && waits.count > 0 && (
+                <Text dimColor>
+                  {clip(`   ${waitLine(waits.count, spent.you)}${prompts > 0 ? ` · ${prompts} prompt${prompts === 1 ? '' : 's'}` : ''}`)}
+                </Text>
+              )}
               {facts.length > 0 && <Text dimColor>{clip(`   ${facts.join(' · ')}`)}</Text>}
               <Text> </Text>
             </Box>
@@ -632,14 +770,18 @@ export const register: Register = on => {
         <Text>{`   ${triple(total.model, total.tool, total.you)}`}</Text>
         <Text dimColor>{`   🧠 ${mins(total.model)}  ⚙️ ${mins(total.tool)}`}</Text>
         <Text dimColor>{`   🙋 ${mins(total.you)}  💤 ${mins(total.idle)}`}</Text>
+        {waitCount > 0 && <Text dimColor>{`   ${waitLine(waitCount, total.you)}`}</Text>}
         <Text> </Text>
 
         <Text bold>Plan usage</Text>
         {latest ? (
-          latest.limits.map(l => (
+          paces.map(({ l, p }) => (
             <Box flexDirection="column">
               <Text>{`   ${label(l.kind)}: ${l.percentUsed}% used`}</Text>
               {l.resetsAt && <Text dimColor>{`   resets ${resetLabel(l.resetsAt)}`}</Text>}
+              {p && <Text dimColor>{`   ${paceLine(l.kind, p.perHour)}`}</Text>}
+              {p?.fullAt !== undefined && <Text>{clip(`   ⚠️ full ~${resetLabel(p.fullAt)}, before reset`)}</Text>}
+              {p?.atReset !== undefined && <Text dimColor>{`   ~${Math.round(p.atReset)}% by reset`}</Text>}
             </Box>
           ))
         ) : (

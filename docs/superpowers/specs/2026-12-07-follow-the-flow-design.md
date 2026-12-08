@@ -1,6 +1,6 @@
 # Follow the Flow — design
 
-Status: v0.4.0 built and installed (began as a throwaway spike, kept by request), including History and a narrow-column layout.
+Status: v0.5.0 built (began as a throwaway spike, kept by request), including History, a narrow-column layout, wait stats and limit pace.
 
 **Layout:** the panel is viewed mostly as a narrow, tall column (user, 2026-12-07). Every line is short and stacked; long text is clipped to the pane's width; session cards come first, then the all-sessions split, plan usage, history and memory.
 
@@ -68,6 +68,16 @@ Problem: the split and costs vanish when a session closes, so there is no "this 
 - **Retention:** 35 days; the RAM-lease holder deletes older buckets (my call).
 - **View:** a "History" section in the full pane: **Today** and **Last 7 days**, each with the % LLM / tools / you split, active time, API-equivalent cost, and the top 3 projects by active time. The widget is unchanged.
 - **Not in scope:** charts, export, per-session (rather than per-project) history.
+
+## Waits, pace and fixes (v0.5) — approved and built
+
+Asked for after a review on 2026-12-07.
+
+- **Plan tool:** the desktop app's `mcp__ccd_turn__update_plan` (`items`, `advance`, `done`, `start`) is tracked like `TodoWrite`. The app checks off the last step when the turn ends, so the card does too when the session goes idle with nothing pending.
+- **Width:** lines are cut to the pane's own `bodyColumns`, not the window's `viewport.columns`.
+- **Sleep:** every tick, flush and phase change checks the clock; a gap over 60 s means the machine slept, and that time is taken out of the running phase (and helper rows). A real overnight wait with the machine awake still counts as waiting on the user (my call).
+- **Waits:** each card counts its stops for the user, by what it waited on (`waits.count`, `waits.kinds`); the time is the existing `spent.you`. The pane shows count, average wait and permission prompts per session and overall. History buckets gain optional `waits` and `prompts`, so older buckets still read.
+- **Pace:** each card keeps a short trail of limit readings (`burn`, up to 30 per window, 6 hours). The pane merges every session's trail (the limit is the account's), drops readings from before a reset, and needs 10 minutes of rising readings. Rate is taken over the last hour of use for the 5-hour window and six hours for the weekly one. It shows `%/h` or `%/day`, then either a warning with the time the limit fills (if before the reset) or the percentage expected by the reset. The widget shows only the warning. The trail is lost when its session closes (my call: no extra shared-store writes).
 
 ## Left to the builder
 

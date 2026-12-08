@@ -3,9 +3,10 @@
 A Claude Code add-on (a "mod") that shows what every running Claude session is doing, in one panel inside the Claude desktop app.
 
 - **Status per session:** "Sent to Opus, LLM processing", "Java Gradle running: ./gradlew build", "Needs you: permission prompt", plus helper subagents as sub-rows.
-- **Time split:** how much time went to the LLM, to tools, and to waiting on you, per session and overall.
-- **Plan usage:** the real 5-hour and weekly limit percentages from Claude itself.
-- **What's next:** the current and next step of each session's task list.
+- **Time split:** how much time went to the LLM, to tools, and to waiting on you, per session and overall. Time the computer was asleep is left out.
+- **Waits:** how often each session stopped for you, the average wait, and how many of those were permission prompts (many of them means more could be allowlisted). Kept per day in History too.
+- **Plan usage:** the real 5-hour and weekly limit percentages from Claude itself, with the pace they are filling at and a warning when a limit would fill before it resets.
+- **What's next:** the current and next step of each session's task list, including the desktop app's own plan list.
 - **Needs you:** a Windows notification 10 seconds after a session starts waiting on you (cancelled if you answer first).
 - **RAM:** memory per session, Gradle daemons counted apart, and a suggestion of which session to close when memory runs low. It never closes anything itself.
 
@@ -20,7 +21,7 @@ claude plugin marketplace add C:\Users\user\ClaudeProjects\FollowTheFlow
 claude plugin install follow-the-flow@follow-the-flow-local --scope user
 ```
 
-Restart open sessions to load it. After changing the code, bump `version` in `follow-the-flow/.claude-plugin/plugin.json`, then:
+Restart open sessions to load it. To run the tests, `claude plugin test follow-the-flow` (needs 2.1.335 or newer). After changing the code, bump `version` in `follow-the-flow/.claude-plugin/plugin.json`, then:
 
 ```powershell
 claude plugin marketplace update follow-the-flow-local
