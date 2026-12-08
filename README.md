@@ -12,6 +12,8 @@ A Claude Code add-on (a "mod") that shows what every running Claude session is d
 
 It opens as a small widget in each session; expand it, or type `/flow`, for the full panel.
 
+**No hooks to set up, nothing added to your calls.** Installing the plugin is all there is: it adds no hooks to `settings.json` and needs none. It runs inside Claude Code as plugin code, which Claude Code tells when a turn starts or a tool is called. On a tool call it only notes the tool's name in memory: no process is started, and nothing is written or sent per call (the shared store is written at most once a second, however many calls there were). It sends nothing to the LLM and uses no tokens.
+
 ## Install
 
 Clone this repository, then point Claude Code at the folder (uses the Claude Code that ships with the desktop app, or any `claude` 2.1.335 or newer):
@@ -61,7 +63,7 @@ Tests: `dotnet test tray\FlowTray.Tests`. To draw the window into a picture with
 
 - `tray/FlowTray.Core`: reading the store file and the sums (no UI). `tray/FlowTray`: the tray icon and window. `tray/FlowTray.Tests`: tests of the core.
 
-- `follow-the-flow/hooks/register.tsx`: the add-on's code (all logic and the panel). Claude Code calls this file a "hooks module" and loads it from the `hooks/` folder, but it is not the shell-command hooks of `settings.json`: nothing is added to your settings and no process is started per tool call. The code runs inside Claude Code and is told when a session starts, a turn starts, a tool is called or the session's state changes.
+- `follow-the-flow/hooks/register.tsx`: the add-on's code (all logic and the panel). The folder is named `hooks/` because that is where Claude Code loads plugin code from; these are not `settings.json` hooks.
 - `follow-the-flow/types/index.d.ts`: the shapes of the shared data.
 - `.claude-plugin/marketplace.json`: makes this folder an install source.
 - `docs/superpowers/specs/`: the design.
