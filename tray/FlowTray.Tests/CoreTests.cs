@@ -257,4 +257,27 @@ public class CoreTests
         Assert.Equal(all, Calc.Order(null, all));
         Assert.Equal(["history", "usage", "sessions", "memory"], Calc.Order(["history", "bogus", "usage", "history"], all));
     }
+
+    [Fact]
+    public void Processes_sort_into_memory_kinds()
+    {
+        Assert.Equal("Claude", MemoryKinds.Of("claude"));
+        Assert.Equal("Docker", MemoryKinds.Of("VmmemWSL"));
+        Assert.Equal("Docker", MemoryKinds.Of("com.docker.backend"));
+        Assert.Equal("Browsers", MemoryKinds.Of("msedge"));
+        Assert.Equal("Browsers", MemoryKinds.Of("chrome"));
+        Assert.Equal("Java", MemoryKinds.Of("java"));
+        Assert.Equal("Windows", MemoryKinds.Of("svchost"));
+        Assert.Equal("Windows", MemoryKinds.Of("Memory Compression"));
+        Assert.Equal("Other", MemoryKinds.Of("Spotify"));
+    }
+
+    [Fact]
+    public void Memory_kinds_sum_in_a_fixed_order()
+    {
+        var sums = MemoryKinds.Sum([("chrome", 300), ("svchost", 50), ("chrome", 200), ("java", 1000), ("Spotify", 10)]);
+
+        Assert.Equal(["Browsers", "Java", "Windows", "Other"], sums.Select(s => s.Kind)); // MemoryKinds.All order, empty ones left out
+        Assert.Equal(500, sums[0].Mb);
+    }
 }

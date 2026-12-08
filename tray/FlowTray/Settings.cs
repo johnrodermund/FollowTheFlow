@@ -13,6 +13,13 @@ public sealed class Settings
     public bool IsOpen { get; set; }
     /// <summary>The sections folded shut, by key.</summary>
     public HashSet<string> Collapsed { get; set; } = new();
+    /// <summary>The sections top to bottom, by key, as last dragged.</summary>
+    public List<string> SectionOrder { get; set; } = new();
+    /// <summary>Where the window was last placed and how big, once moved or resized; null for its corner.</summary>
+    public double? Left { get; set; }
+    public double? Top { get; set; }
+    public double? Width { get; set; }
+    public double? Height { get; set; }
 
     public static string Folder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FollowTheFlow");

@@ -43,7 +43,6 @@ public partial class App : Application
     string _iconKey = "";
     IntPtr _iconHandle;
     bool _wasRamLow;
-    readonly HashSet<string> _fillWarned = new();
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -56,6 +55,7 @@ public partial class App : Application
             _settings = Settings.Load(isSaved: false);
             _window = new FlowWindow(_settings);
             _window.Unbound();
+            MemScan.ScanNow(); // the picture is taken before a background scan would end
             _window.Render(Read());
             _window.Show();
             _window.Render(Read()); // a second pass, as every later refresh is
@@ -155,7 +155,8 @@ public partial class App : Application
         var fresh = _path is null ? null : StoreReader.ReadFile(_path, now);
         if (fresh is not null) _last = fresh;
         else _last?.Cards.RemoveAll(c => now - c.UpdatedAt > StoreReader.StaleMs);
-        return View.Build(_last, _trail, now, DateTime.Now);
+        MemScan.Kick(now);
+        return View.Build(_last, _trail, now, DateTime.Now, MemScan.Latest);
     }
 
     void Tick()
@@ -199,14 +200,6 @@ public partial class App : Application
         var isRamLow = v.Advice is not null;
         if (isRamLow && !_wasRamLow) _tray.ShowBalloonTip(8000, "Claude Flow", v.Advice!, WF.ToolTipIcon.Warning);
         _wasRamLow = isRamLow;
-        var filling = v.Filling.Select(f => f.Limit.Kind).ToHashSet();
-        foreach (var f in v.Filling.Where(f => _fillWarned.Add(f.Limit.Kind)))
-        {
-            _tray.ShowBalloonTip(8000, "Claude Flow",
-                $"{Fmt.LimitName(f.Limit.Kind)} limit: at this pace full ~{Fmt.Clock(f.Pace!.FullAt!.Value, v.Today)}, before it resets.",
-                WF.ToolTipIcon.Warning);
-        }
-        _fillWarned.IntersectWith(filling);
     }
 
     /// <summary>A coloured disc: grey idle, blue working, orange with how many need you, red "!" on a warning.</summary>
