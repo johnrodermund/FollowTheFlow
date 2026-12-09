@@ -13,6 +13,15 @@ public sealed class Settings
     public bool IsOpen { get; set; }
     /// <summary>The sections folded shut, by key.</summary>
     public HashSet<string> Collapsed { get; set; } = new();
+    /// <summary>How large the popup draws, text and all: 1 is the base size.</summary>
+    public double Zoom { get; set; } = FlowWindow.DefaultZoom;
+    /// <summary>The sections top to bottom, by key, as last dragged.</summary>
+    public List<string> SectionOrder { get; set; } = new();
+    /// <summary>Where the window was last placed and how big, once moved or resized; null for its corner.</summary>
+    public double? Left { get; set; }
+    public double? Top { get; set; }
+    public double? Width { get; set; }
+    public double? Height { get; set; }
 
     public static string Folder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FollowTheFlow");
@@ -21,6 +30,9 @@ public sealed class Settings
 
     /// <summary>False for a run that must leave no trace (a snapshot).</summary>
     bool _isSaved = true;
+
+    /// <summary>The defaults, never saved: a picture drawn the same on every machine.</summary>
+    public static Settings Fresh() => new() { _isSaved = false };
 
     public static Settings Load(bool isSaved = true)
     {

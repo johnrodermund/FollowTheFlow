@@ -2,10 +2,12 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Shell;
 using FlowTray.Core;
 
 namespace FlowTray;
@@ -18,6 +20,17 @@ static class Ink
     public static readonly Brush Idle = Hex("#8A8F98");
     public static readonly Brush Bad = Hex("#E5534B");
     public static readonly Brush Track = Hex("#338A8F98");
+
+    /// <summary>Kinds of program in the memory bar: apart from the phase colours.</summary>
+    public static Brush Kind(string kind) => kind switch
+    {
+        "Claude" => Hex("#A78BFA"),
+        "Docker" => Hex("#38BDF8"),
+        "Browsers" => Hex("#F472B6"),
+        "Java" => Hex("#FBBF24"),
+        "Windows" => Hex("#94A3B8"),
+        _ => Hex("#5B6170"),
+    };
 
     public static Brush Of(string phase) => phase switch { "model" => Model, "tool" => Tool, "you" => You, _ => Idle };
 
@@ -42,31 +55,93 @@ static class Ink
 }
 
 /// <summary>
-/// The popup: a narrow column of sections that fold, redrawn from each View.
-/// It stays above other windows while the person works elsewhere, and drops
-/// behind the window in front only when that window is in the same part of
-/// the screen ("Always on top" keeps it above that one too).
+/// A part that folds: a header line with a chevron, the content under it. The
+/// theme's own Expander is roomier than this small window can spare.
+/// </summary>
+sealed class Fold : StackPanel
+{
+    readonly TextBlock _chevron = new() { Width = 12, Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center, FontSize = 10 };
+    readonly ContentControl _body = new();
+    bool _isOpen;
+
+    public Border Head { get; }
+    /// <summary>Raised when the person opens or folds it.</summary>
+    public event Action<bool>? Toggled;
+
+    public Fold(UIElement header, bool isOpen, Thickness headPadding, Brush? headBack = null, Thickness bodyMargin = default)
+    {
+        _body.Margin = bodyMargin;
+        Background = Brushes.Transparent; // answers the mouse everywhere, for dropping onto
+        var line = new DockPanel();
+        DockPanel.SetDock(_chevron, Dock.Left);
+        line.Children.Add(_chevron);
+        line.Children.Add(header);
+        Head = new Border { Child = line, Padding = headPadding, Background = headBack ?? Brushes.Transparent, CornerRadius = new CornerRadius(4), Cursor = Cursors.Hand };
+        Head.MouseLeftButtonUp += (_, e) =>
+        {
+            IsOpen = !IsOpen;
+            Toggled?.Invoke(IsOpen);
+            e.Handled = true;
+        };
+        Children.Add(Head);
+        Children.Add(_body);
+        IsOpen = isOpen;
+    }
+
+    public bool IsOpen
+    {
+        get => _isOpen;
+        set
+        {
+            _isOpen = value;
+            _chevron.Text = value ? "▾" : "▸";
+            _body.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    public object? Body
+    {
+        get => _body.Content;
+        set => _body.Content = value;
+    }
+}
+
+/// <summary>
+/// The popup: plan usage in its header, then sections that fold and can be
+/// dragged into another order, redrawn from each View. It resizes from its
+/// edges and remembers where it was put. It stays above other windows while
+/// the person works elsewhere, and drops behind the window in front only when
+/// that window is in the same part of the screen ("Always on top" keeps it
+/// above that one too).
 /// </summary>
 public sealed class FlowWindow : Window
 {
-    const double Inner = 330; // the width a section's header and rows are laid out in
     const int ChartDays = 35;
+    const int MaxPips = 12;
+    const double DefaultWidth = 320; // at zoom 1
+    public const double MinZoom = 0.8, MaxZoom = 2.0, DefaultZoom = 1.15;
+    static readonly string[] SectionKeys = ["sessions", "memory", "history"];
 
     readonly Settings _settings;
-    readonly StackPanel _body = new() { Margin = new Thickness(12, 0, 12, 12) };
-    readonly TextBlock _headline = new() { TextTrimming = TextTrimming.CharacterEllipsis, Opacity = 0.75 };
-    readonly ToggleButton _pin = new() { Content = "Always on top", FontSize = 11, Padding = new Thickness(8, 2, 8, 2), Margin = new Thickness(0, 0, 6, 0) };
-    // Which sessions are folded shut: kept for this run only, since sessions come and go.
-    readonly HashSet<string> _foldedSessions = new();
+    readonly StackPanel _body = new() { Margin = new Thickness(8, 0, 8, 8) };
+    readonly TextBlock _headline = new() { TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(8, 0, 8, 4), Visibility = Visibility.Collapsed };
+    readonly StackPanel _limits = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+    readonly ToggleButton _pin = new() { Content = "", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 10, Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(0, 0, 4, 0) };
+    // Folded projects and opened session rows: kept for this run only, since sessions come and go.
+    readonly HashSet<string> _foldedGroups = new(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<string> _openSessions = new();
     bool _isMoved;
     // The folding parts are made once and kept: a redraw only changes what is
     // inside them. Making them anew every refresh replayed their opening
     // animation and lost a click that landed mid-refresh.
-    readonly Dictionary<string, Expander> _sections = new();
+    readonly Dictionary<string, Fold> _sections = new();
     readonly Dictionary<string, TextBlock> _summaries = new();
-    readonly Dictionary<string, (Expander Ex, StackPanel Head, StackPanel Body)> _sessions = new();
+    readonly Dictionary<string, (Fold Ex, Grid Head, StackPanel Rows)> _groups = new(StringComparer.OrdinalIgnoreCase);
+    readonly ScaleTransform _zoom = new(1, 1);
     readonly StackPanel _notices = new();
-    readonly StackPanel _sessionList = new();
+    readonly StackPanel _groupList = new();
+    // a section header pressed and maybe about to be dragged
+    (string Key, Point At)? _press;
 
     /// <summary>True while it sits behind the window in front, which is in the same part of the screen.</summary>
     public bool IsCovered { get; private set; }
@@ -75,62 +150,203 @@ public sealed class FlowWindow : Window
     {
         _settings = settings;
         Title = "Claude Flow";
-        Width = 380;
-        SizeToContent = SizeToContent.Height;
-        MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height * 0.9);
+        FontSize = 11.5;
+        settings.Zoom = Math.Clamp(settings.Zoom, MinZoom, MaxZoom);
+        _zoom.ScaleX = _zoom.ScaleY = settings.Zoom;
+        Width = settings.Width ?? DefaultWidth * settings.Zoom;
+        MinWidth = 260;
+        MinHeight = 120;
+        if (settings.Height is double h) Height = h;
+        else SizeToContent = SizeToContent.Height;
+        MaxHeight = Math.Max(320, SystemParameters.WorkArea.Height * 0.95);
         WindowStyle = WindowStyle.None;
-        ResizeMode = ResizeMode.NoResize;
+        ResizeMode = ResizeMode.CanResize;
+        WindowChrome.SetWindowChrome(this, new WindowChrome
+        {
+            CaptionHeight = 0,
+            ResizeBorderThickness = new Thickness(6),
+            GlassFrameThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(0),
+            UseAeroCaptionButtons = false,
+        });
         ShowInTaskbar = false;
         Topmost = true;
         ShowActivated = true;
         Background = Ink.Back;
 
-        var title = new StackPanel { Margin = new Thickness(12, 10, 8, 8) };
-        title.Children.Add(new TextBlock { Text = "Claude Flow", FontWeight = FontWeights.SemiBold, FontSize = 14 });
-        title.Children.Add(_headline);
+        if (settings.Left is double l && settings.Top is double t && IsOnScreen(l, t))
+        {
+            Left = l;
+            Top = t;
+            _isMoved = true;
+        }
 
-        var close = new Button { Content = "✕", FontSize = 11, Padding = new Thickness(8, 2, 8, 2), ToolTip = "Hide (the tray icon stays)" };
+        var title = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 8, 0, 6) };
+        title.Children.Add(new TextBlock { Text = "Claude Flow", FontWeight = FontWeights.SemiBold, FontSize = 13, VerticalAlignment = VerticalAlignment.Center });
+        title.Children.Add(_limits);
+
+        var close = new Button { Content = "", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 10, Padding = new Thickness(6, 3, 6, 3), ToolTip = "Hide (the tray icon stays)" };
         close.Click += (_, _) => HideNow();
         _pin.IsChecked = settings.AlwaysOnTop;
-        _pin.ToolTip = "Stay above every window, even one in the same part of the screen";
+        _pin.ToolTip = "Always on top: stay above every window, even one in the same part of the screen";
         _pin.Click += (_, _) => SetAlwaysOnTop(_pin.IsChecked == true);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 10, 10, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 6, 6, 4) };
         buttons.Children.Add(_pin);
         buttons.Children.Add(close);
 
-        var header = new DockPanel { Background = Brushes.Transparent };
+        var bar = new DockPanel { Background = Brushes.Transparent };
         DockPanel.SetDock(buttons, Dock.Right);
-        header.Children.Add(buttons);
-        header.Children.Add(title);
+        bar.Children.Add(buttons);
+        bar.Children.Add(title);
+        var header = new StackPanel { Background = Brushes.Transparent };
+        header.Children.Add(bar);
+        header.Children.Add(_headline);
         header.MouseLeftButtonDown += (_, e) =>
         {
             if (e.ButtonState != MouseButtonState.Pressed) return;
             if (e.ClickCount == 2)
             {
-                _isMoved = false; // a double click sends it back to its corner
+                // a double click sends it back to its corner, as tall as its content
+                _isMoved = false;
+                _settings.Left = _settings.Top = _settings.Height = null;
+                _settings.Save();
+                SizeToContent = SizeToContent.Height;
                 Place();
                 return;
             }
-            _isMoved = true; // stays where it was dragged to
-            DragMove();
+            DragMove(); // the move is saved when it ends (WM_EXITSIZEMOVE)
             Restack();
         };
 
         _body.Children.Add(_notices);
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _body };
-        var root = new DockPanel();
+        var root = new DockPanel { LayoutTransform = _zoom }; // the whole popup scales, text and bars alike
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(header);
         root.Children.Add(scroll);
         Content = new Border { BorderBrush = Ink.Idle, BorderThickness = new Thickness(1), Child = root };
 
-        SizeChanged += (_, _) => { if (!_isMoved) Place(); };
+        // kept in its corner as it grows, except while the person drags an edge: that would fight the drag
+        SizeChanged += (_, _) => { if (!_isMoved && _sizeMoveFrom is null) Place(); };
+        // no maximising a popup: it has no button to come back from it
+        StateChanged += (_, _) => { if (WindowState == WindowState.Maximized) WindowState = WindowState.Normal; };
         Activated += (_, _) => RestackSoon();
         Closing += (_, e) => { e.Cancel = true; HideNow(); }; // Alt+F4 hides; Exit is in the tray menu
+        // Ctrl + wheel, or Ctrl + plus / minus / 0, sets the size
+        PreviewMouseWheel += (_, e) =>
+        {
+            if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
+            Zoom(_settings.Zoom + (e.Delta > 0 ? 0.1 : -0.1));
+            e.Handled = true;
+        };
+        PreviewKeyDown += (_, e) =>
+        {
+            if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
+            double? to = e.Key switch
+            {
+                Key.OemPlus or Key.Add => _settings.Zoom + 0.1,
+                Key.OemMinus or Key.Subtract => _settings.Zoom - 0.1,
+                Key.D0 or Key.NumPad0 => DefaultZoom,
+                _ => null,
+            };
+            if (to is not double z) return;
+            Zoom(z);
+            e.Handled = true;
+        };
+        SourceInitialized += (_, _) => HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(OnMessage);
     }
 
-    /// <summary>For a picture of the whole window: as tall as its content, however long.</summary>
-    public void Unbound() => MaxHeight = double.PositiveInfinity;
+    // where the window was when the person began moving or resizing it
+    Rect? _sizeMoveFrom;
+
+    /// <summary>
+    /// A move or resize by the person: a move keeps where it went; a resize
+    /// keeps the width, and the height only when that changed (else it goes
+    /// back to sizing to its content). A window in its corner stays there.
+    /// </summary>
+    IntPtr OnMessage(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
+    {
+        const int SysCommand = 0x0112, Maximize = 0xF030, EnterSizeMove = 0x0231, ExitSizeMove = 0x0232;
+        switch (msg)
+        {
+            case SysCommand when ((int)w & 0xFFF0) == Maximize:
+                handled = true;
+                break;
+            case EnterSizeMove:
+                _sizeMoveFrom = new Rect(Left, Top, ActualWidth, ActualHeight);
+                break;
+            case ExitSizeMove when _sizeMoveFrom is Rect from:
+                _sizeMoveFrom = null;
+                if (WindowState != WindowState.Normal) break;
+                var resized = Math.Abs(ActualWidth - from.Width) >= 1 || Math.Abs(ActualHeight - from.Height) >= 1;
+                if (resized)
+                {
+                    _settings.Width = ActualWidth;
+                    if (Math.Abs(ActualHeight - from.Height) >= 1)
+                    {
+                        _settings.Height = ActualHeight;
+                    }
+                    else
+                    {
+                        _settings.Height = null;
+                        SizeToContent = SizeToContent.Height;
+                    }
+                }
+                else if (Math.Abs(Left - from.Left) >= 1 || Math.Abs(Top - from.Top) >= 1)
+                {
+                    _isMoved = true;
+                }
+                if (_isMoved)
+                {
+                    _settings.Left = Left;
+                    _settings.Top = Top;
+                }
+                else
+                {
+                    Place(); // resized in its corner: back against it
+                }
+                _settings.Save();
+                break;
+        }
+        return IntPtr.Zero;
+    }
+
+    /// <summary>Sets how large the popup draws; the window widens or narrows with it, so rows keep their room.</summary>
+    public void Zoom(double zoom)
+    {
+        var z = Math.Round(Math.Clamp(zoom, MinZoom, MaxZoom), 2);
+        if (z == _settings.Zoom) return;
+        var right = Left + ActualWidth;
+        Width = Math.Max(MinWidth, ActualWidth * z / _settings.Zoom);
+        if (_isMoved) Left = right - Width; // grows to the left, as it sits by the right edge
+        _settings.Zoom = z;
+        _zoom.ScaleX = _zoom.ScaleY = z;
+        _settings.Width = Width;
+        _settings.Save();
+    }
+
+    /// <summary>Whether the header's left end would be on a real screen (not in a gap between screens of different sizes).</summary>
+    static bool IsOnScreen(double left, double top)
+    {
+        var screens = System.Windows.Forms.Screen.AllScreens;
+        var primary = System.Windows.Forms.Screen.PrimaryScreen;
+        // the screens come in pixels; the window's place is in WPF's own units
+        var scale = primary is null ? 1 : primary.Bounds.Width / SystemParameters.PrimaryScreenWidth;
+        var areas = screens.Select(s => (s.WorkingArea.Left / scale, s.WorkingArea.Top / scale, s.WorkingArea.Right / scale, s.WorkingArea.Bottom / scale));
+        return Area.OnAnyScreen(left + 40, top + 10, areas);
+    }
+
+    /// <summary>For a picture: every session row opened, as if clicked.</summary>
+    public bool OpenAll { get; set; }
+
+    /// <summary>For a picture of the whole window: default width, as tall as its content, however long.</summary>
+    public void Unbound()
+    {
+        MaxHeight = double.PositiveInfinity;
+        Width = DefaultWidth * _settings.Zoom;
+        SizeToContent = SizeToContent.Height;
+        _isMoved = false;
+    }
 
     public void SetAlwaysOnTop(bool on)
     {
@@ -204,10 +420,11 @@ public sealed class FlowWindow : Window
 
     public void Render(View v)
     {
+        var need = v.NeedYou.Count > 0;
         _headline.Text = v.Headline;
-        if (v.NeedYou.Count > 0) _headline.Foreground = Ink.You;
-        else _headline.ClearValue(TextBlock.ForegroundProperty); // back to the theme's own text colour
-        _headline.Opacity = v.NeedYou.Count > 0 ? 1 : 0.75;
+        _headline.Foreground = need ? Ink.You : Ink.Idle;
+        _headline.Visibility = need || v.IsMissing ? Visibility.Visible : Visibility.Collapsed;
+        Limits(v);
         _notices.Children.Clear();
 
         if (v.IsMissing)
@@ -216,138 +433,214 @@ public sealed class FlowWindow : Window
             foreach (var ex in _sections.Values) ex.Visibility = Visibility.Collapsed;
             return;
         }
-        if (v.Advice is not null) _notices.Children.Add(Txt(v.Advice, brush: Ink.Bad, wrap: true, bottom: 6));
-        foreach (var f in v.Filling)
-        {
-            _notices.Children.Add(Txt($"{Fmt.LimitName(f.Limit.Kind)} limit full ~{Fmt.Clock(f.Pace!.FullAt!.Value, v.Today)}, before it resets", brush: Ink.Bad, wrap: true, bottom: 6));
-        }
+        if (v.Advice is not null) _notices.Children.Add(Txt(v.Advice, brush: Ink.Bad, wrap: true, bottom: 4));
 
-        // each takes its place in the window the first time it is drawn, in this order
-        Memory(v);
         Sessions(v);
-        Usage(v);
-        Totals(v);
+        Memory(v);
         History(v);
+        Arrange();
+    }
+
+    /// <summary>The plan limits in the header: "5h 42%" with a short bar each; resets and pace on hover.</summary>
+    void Limits(View v)
+    {
+        _limits.Children.Clear();
+        foreach (var (l, p) in v.Limits)
+        {
+            var name = l.Kind switch { "five_hour" => "5h", "seven_day" => "Wk", _ => Fmt.LimitName(l.Kind) };
+            var tip = $"{Fmt.LimitName(l.Kind)} limit: {l.PercentUsed.ToString("0.#", CultureInfo.InvariantCulture)}% used";
+            if (Calc.ParseTime(l.ResetsAt) is long at) tip += $", resets {Fmt.Clock(at, v.Today)}";
+            if (p is not null) tip += $"\npace {Fmt.PaceRate(l.Kind, p.PerHour)}";
+            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 10, 0), Background = Brushes.Transparent, ToolTip = tip };
+            item.Children.Add(new TextBlock { Text = $"{name} {Math.Round(l.PercentUsed)}%", Opacity = 0.85, VerticalAlignment = VerticalAlignment.Center });
+            var bar = Bar([l.PercentUsed, Math.Max(0, 100 - l.PercentUsed)], [Ink.Model, Ink.Track], 4);
+            ((FrameworkElement)bar).Width = 32;
+            ((FrameworkElement)bar).Margin = new Thickness(5, 1, 0, 0);
+            ((FrameworkElement)bar).VerticalAlignment = VerticalAlignment.Center;
+            item.Children.Add(bar);
+            _limits.Children.Add(item);
+        }
     }
 
     void Sessions(View v)
     {
-        var ids = v.Snap.Cards.Select(c => c.Id).ToList();
-        foreach (var gone in _sessions.Keys.Except(ids).ToList())
+        var groups = Calc.Groups(v.Snap.Cards, v.Now);
+        foreach (var gone in _groups.Keys.Except(groups.Select(g => g.Project), StringComparer.OrdinalIgnoreCase).ToList())
         {
-            _sessions.Remove(gone);
-            _foldedSessions.Remove(gone);
+            _groups.Remove(gone);
+            _foldedGroups.Remove(gone);
         }
-        // the list itself is touched only when a session comes, goes or changes place
-        var shown = _sessionList.Children.OfType<Expander>().Select(e => (string)e.Tag).ToList();
-        if (!shown.SequenceEqual(ids) || _sessionList.Children.Count == 0)
+        _openSessions.IntersectWith(v.Snap.Cards.Select(c => c.Id));
+        if (OpenAll) _openSessions.UnionWith(v.Snap.Cards.Select(c => c.Id));
+        // the list itself is touched only when a project comes, goes or changes place
+        var shown = _groupList.Children.OfType<Fold>().Select(e => (string)e.Tag).ToList();
+        var wanted = groups.Select(g => g.Project).ToList();
+        if (!shown.SequenceEqual(wanted, StringComparer.OrdinalIgnoreCase) || _groupList.Children.Count == 0)
         {
-            _sessionList.Children.Clear();
-            if (ids.Count == 0) _sessionList.Children.Add(Txt("No sessions reporting.", dim: true));
-            foreach (var c in v.Snap.Cards) _sessionList.Children.Add(SessionPart(c.Id).Ex);
+            _groupList.Children.Clear();
+            if (groups.Count == 0) _groupList.Children.Add(Txt("No sessions reporting.", dim: true));
+            foreach (var g in groups) _groupList.Children.Add(GroupPart(g.Project).Ex);
         }
-        foreach (var c in v.Snap.Cards) Session(v, c);
+        foreach (var g in groups) Group(v, g);
+
         var working = v.Snap.Cards.Count(c => c.Phase is "model" or "tool");
-        Section("sessions", "Sessions", $"{v.Snap.Cards.Count} open · {working} working", _sessionList);
+        var summary = $"{v.Snap.Cards.Count} open · {working} working";
+        if (v.NeedYou.Count > 0) summary += $" · {v.NeedYou.Count} need you";
+        Section("sessions", "Sessions", summary, _groupList);
     }
 
-    (Expander Ex, StackPanel Head, StackPanel Body) SessionPart(string id)
+    (Fold Ex, Grid Head, StackPanel Rows) GroupPart(string project)
     {
-        if (_sessions.TryGetValue(id, out var part)) return part;
-        var head = new StackPanel { Width = Inner - 40 };
-        var body = new StackPanel { Margin = new Thickness(0, 2, 0, 4) };
-        var ex = new Expander { Tag = id, Header = head, Content = body, IsExpanded = true, Margin = new Thickness(0, 0, 0, 4) };
-        ex.Expanded += (_, e) => { if (e.OriginalSource == ex) _foldedSessions.Remove(id); };
-        ex.Collapsed += (_, e) => { if (e.OriginalSource == ex) _foldedSessions.Add(id); };
-        return _sessions[id] = (ex, head, body);
+        if (_groups.TryGetValue(project, out var part)) return part;
+        var head = new Grid();
+        var rows = new StackPanel { Margin = new Thickness(12, 0, 0, 2) };
+        var ex = new Fold(head, !_foldedGroups.Contains(project), new Thickness(0, 2, 2, 1)) { Tag = project, Margin = new Thickness(0, 0, 0, 1) };
+        ex.Body = rows;
+        ex.Toggled += open => { if (open) _foldedGroups.Remove(project); else _foldedGroups.Add(project); };
+        return _groups[project] = (ex, head, rows);
     }
 
-    void Session(View v, Card c)
+    /// <summary>A project's header (name, count, its sessions' split) and one row per session under it.</summary>
+    void Group(View v, ProjectGroup g)
     {
-        var (_, head, body) = SessionPart(c.Id);
+        var (_, head, rows) = GroupPart(g.Project);
         head.Children.Clear();
-        body.Children.Clear();
-        var spent = Calc.Spent(c, v.Now);
-        var isYou = c.Phase == "you";
+        head.RowDefinitions.Clear();
+        head.RowDefinitions.Add(new RowDefinition());
+        head.RowDefinitions.Add(new RowDefinition());
 
-        var name = new StackPanel { Orientation = Orientation.Horizontal };
-        name.Children.Add(new Ellipse { Width = 9, Height = 9, Fill = Ink.Of(c.Phase), Margin = new Thickness(0, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center });
-        name.Children.Add(new TextBlock { Text = c.Project, FontWeight = FontWeights.SemiBold });
-        if (isYou) name.Children.Add(new TextBlock { Text = "  needs you", Foreground = Ink.You, FontWeight = FontWeights.SemiBold });
-        head.Children.Add(name);
-        // one line in the header, whatever the command held
-        head.Children.Add(Txt($"{string.Join(' ', c.Activity.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))} · {Fmt.Mins(v.Now - c.Since)}", dim: true, trim: true));
-
-        body.Children.Add(Txt(c.Activity, wrap: true));
-        body.Children.Add(Txt($"for {Fmt.Mins(v.Now - c.Since)} · {c.Model}", dim: true));
-
-        if (c.Tasks.Count > 0)
+        var line = new DockPanel();
+        var split = Calc.Split(g.Spent.Model, g.Spent.Tool, g.Spent.You);
+        var figures = new StackPanel { Orientation = Orientation.Horizontal };
+        if (split is { } s)
         {
-            var cur = c.Tasks.FirstOrDefault(t => t.Status == "in_progress");
+            figures.Children.Add(Pct("LLM", s.Model, Ink.Model));
+            figures.Children.Add(Pct("Tools", s.Tool, Ink.Tool));
+            figures.Children.Add(Pct("You", s.You, Ink.You));
+        }
+        DockPanel.SetDock(figures, Dock.Right);
+        line.Children.Add(figures);
+        var name = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
+        name.Inlines.Add(new System.Windows.Documents.Run(g.Project) { FontWeight = FontWeights.SemiBold });
+        name.Inlines.Add(new System.Windows.Documents.Run($"  {g.Cards.Count}") { Foreground = Ink.Idle });
+        line.Children.Add(name);
+        head.Children.Add(line);
+        var bar = SplitBar(g.Spent, height: 3, top: 2);
+        Grid.SetRow(bar, 1);
+        head.Children.Add(bar);
+
+        rows.Children.Clear();
+        for (var i = 0; i < g.Cards.Count; i++) rows.Children.Add(SessionRow(v, g.Cards[i], g.Cards.Count > 1 ? i : -1));
+    }
+
+    static UIElement Pct(string name, int pct, Brush brush)
+    {
+        var t = new TextBlock { Margin = new Thickness(8, 0, 0, 0) };
+        t.Inlines.Add(new System.Windows.Documents.Run("● ") { Foreground = brush, FontSize = 9 });
+        t.Inlines.Add(new System.Windows.Documents.Run($"{name} {pct}%") { Foreground = Ink.Idle });
+        return t;
+    }
+
+    /// <summary>
+    /// One line per session: phase dot, name, what it is doing, its steps
+    /// (the current one marked in the phase's colour), context. A click opens
+    /// the rest underneath.
+    /// </summary>
+    UIElement SessionRow(View v, Card c, int index)
+    {
+        var steps = Calc.StepsOf(c);
+        var phaseInk = Ink.Of(c.Phase);
+        var grid = new Grid { Margin = new Thickness(2, 1, 0, 1) };
+        foreach (var w in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto })
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = w });
+        void put(UIElement e, int col) { Grid.SetColumn(e, col); grid.Children.Add(e); }
+
+        put(new Ellipse { Width = 8, Height = 8, Fill = phaseInk, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center }, 0);
+        put(new TextBlock { Text = Calc.Label(c, index), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 6, 0) }, 1);
+        var activity = c.Phase == "you" ? $"needs you: {c.WaitingFor ?? "input"}" : OneLine(c.Activity);
+        var doing = new TextBlock
+        {
+            Text = $"{activity} · {Fmt.Mins(v.Now - c.Since)}",
+            Opacity = c.Phase == "you" ? 1 : 0.7,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = c.Activity,
+        };
+        if (c.Phase == "you") doing.Foreground = Ink.You; // otherwise the theme's own text colour
+        put(doing, 2);
+        if (steps is not null) put(Pips(c.Tasks, steps, phaseInk), 3);
+        if (c.ContextPercent is double ctx)
+        {
+            var t = new TextBlock { Text = $"ctx {Math.Round(ctx)}%", Opacity = 0.7, Margin = new Thickness(8, 0, 0, 0), ToolTip = ContextText(c) };
+            if (ctx >= 80) t.Foreground = Ink.You;
+            put(t, 4);
+        }
+
+        var box = new StackPanel();
+        var row = new Border { Child = grid, Background = Brushes.Transparent, Cursor = Cursors.Hand, ToolTip = null };
+        box.Children.Add(row);
+        var detail = Detail(v, c, steps);
+        detail.Visibility = _openSessions.Contains(c.Id) ? Visibility.Visible : Visibility.Collapsed;
+        box.Children.Add(detail);
+        row.MouseLeftButtonUp += (_, _) =>
+        {
+            var open = _openSessions.Add(c.Id) || !_openSessions.Remove(c.Id);
+            detail.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        };
+        return box;
+    }
+
+    /// <summary>A dot per step: done grey, to come hollow, the current one larger in the phase's colour. A long list shows its count only.</summary>
+    static UIElement Pips(List<TaskItem> tasks, Steps s, Brush phaseInk)
+    {
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        if (s.Total <= MaxPips)
+        {
+            for (var i = 0; i < s.Total; i++)
+            {
+                var isCur = i == s.Current;
+                var isDone = !isCur && tasks[i].Status == "completed";
+                panel.Children.Add(new Ellipse
+                {
+                    Width = isCur ? 9 : 6,
+                    Height = isCur ? 9 : 6,
+                    Margin = new Thickness(1, 0, 1, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Fill = isCur ? phaseInk : isDone ? Ink.Idle : Brushes.Transparent,
+                    Stroke = isCur || isDone ? null : Ink.Idle,
+                    StrokeThickness = 1,
+                    Opacity = isCur ? 1 : 0.8,
+                });
+            }
+        }
+        var label = s.Current is int at ? $"{at + 1}/{s.Total}" : $"{s.Done}/{s.Total}";
+        panel.Children.Add(new TextBlock { Text = label, Opacity = 0.7, Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+        return panel;
+    }
+
+    /// <summary>What a session row opens to: the steps in words, its split, helpers, waits, memory, model.</summary>
+    static FrameworkElement Detail(View v, Card c, Steps? steps)
+    {
+        var p = new StackPanel { Margin = new Thickness(16, 0, 0, 4) };
+        if (steps is not null)
+        {
+            var cur = steps.Current is int i ? c.Tasks[i] : null;
             var next = c.Tasks.FirstOrDefault(t => t.Status == "pending");
-            var done = c.Tasks.Count(t => t.Status == "completed");
-            if (cur is not null) body.Children.Add(Txt($"Now: {cur.ActiveForm ?? cur.Subject}", wrap: true, top: 4));
-            body.Children.Add(Txt($"Next: {next?.Subject ?? "nothing queued"}", wrap: true, dim: next is null));
-            body.Children.Add(Bar([done, c.Tasks.Count - done], [Ink.Tool, Ink.Track], 4, top: 3));
-            body.Children.Add(Txt($"{done}/{c.Tasks.Count} steps done", dim: true));
+            if (cur is not null) p.Children.Add(Txt($"Now: {cur.ActiveForm ?? cur.Subject}", wrap: true, brush: Ink.Of(c.Phase)));
+            p.Children.Add(Txt($"Next: {next?.Subject ?? "nothing queued"}", wrap: true, dim: true));
+            p.Children.Add(Txt($"{steps.Done} of {steps.Total} steps done", dim: true));
         }
-
         foreach (var h in c.Helpers)
-        {
-            body.Children.Add(Txt($"↳ {h.Name}", wrap: true, top: 4));
-            body.Children.Add(Txt($"    {h.Model} · {h.Activity} · {Fmt.Mins(v.Now - h.Since)}", dim: true, trim: true));
-        }
-
-        body.Children.Add(SplitBar(spent, top: 6));
-        body.Children.Add(Txt(SplitText(spent), dim: true));
-        if (c.Waits is { Count: > 0 } w)
-        {
-            var prompts = w.Kinds.GetValueOrDefault(Calc.Prompt);
-            body.Children.Add(Txt(WaitText(w.Count, spent.You, prompts), dim: true));
-        }
-
-        var facts = new List<string>();
-        if (Calc.RamOf(v.Snap.Ram, c) is double mb) facts.Add(Fmt.Gb(mb));
-        if (c.ContextPercent is double ctx) facts.Add($"context {Math.Round(ctx)}%");
-        if (c.CostUsd is double usd) facts.Add(Fmt.Usd(usd));
-        if (facts.Count > 0) body.Children.Add(Txt(string.Join(" · ", facts), dim: true));
-    }
-
-    void Usage(View v)
-    {
-        var panel = new StackPanel();
-        if (v.Limits.Count == 0) panel.Children.Add(Txt("No reading yet.", dim: true));
-        foreach (var (l, p) in v.Limits)
-        {
-            var reset = Calc.ParseTime(l.ResetsAt) is long at ? $"resets {Fmt.Clock(at, v.Today)}" : "";
-            panel.Children.Add(Row($"{Fmt.LimitName(l.Kind)}: {l.PercentUsed.ToString("0.#", CultureInfo.InvariantCulture)}% used", reset));
-            panel.Children.Add(Bar([l.PercentUsed, Math.Max(0, 100 - l.PercentUsed)], [p?.FullAt is not null ? Ink.Bad : Ink.Model, Ink.Track], 6, top: 2));
-            if (p is null) panel.Children.Add(Txt("pace: not enough recent use to tell", dim: true, bottom: 6));
-            else if (p.FullAt is long full)
-                panel.Children.Add(Txt($"pace {Fmt.PaceRate(l.Kind, p.PerHour)} · full ~{Fmt.Clock(full, v.Today)}, before reset", brush: Ink.Bad, bottom: 6));
-            else
-                panel.Children.Add(Txt($"pace {Fmt.PaceRate(l.Kind, p.PerHour)} · ~{Math.Round(p.AtReset ?? 0)}% by reset", dim: true, bottom: 6));
-        }
-        var summary = string.Join(" · ", v.Limits.Select(x => $"{Fmt.LimitName(x.Limit.Kind)} {Math.Round(x.Limit.PercentUsed)}%"));
-        Section("usage", "Plan usage", summary, panel);
-    }
-
-    void Totals(View v)
-    {
-        var total = new Bucket();
-        double waits = 0;
-        foreach (var c in v.Snap.Cards)
-        {
-            total.Add(Calc.Spent(c, v.Now));
-            waits += c.Waits?.Count ?? 0;
-        }
-        var panel = new StackPanel();
-        panel.Children.Add(SplitBar(total));
-        panel.Children.Add(Txt(SplitText(total), dim: true));
-        panel.Children.Add(Txt($"LLM {Fmt.Mins(total.Model)} · Tools {Fmt.Mins(total.Tool)} · You {Fmt.Mins(total.You)} · Idle {Fmt.Mins(total.Idle)}", dim: true));
-        if (waits > 0) panel.Children.Add(Txt(WaitText(waits, total.You, null), dim: true));
-        var s = Calc.Split(total.Model, total.Tool, total.You);
-        Section("now", "Open sessions", s is null ? "" : $"LLM {s.Value.Model}% · you {s.Value.You}%", panel);
+            p.Children.Add(Txt($"↳ {h.Name} · {h.Model} · {OneLine(h.Activity)} · {Fmt.Mins(v.Now - h.Since)}", dim: true, trim: true));
+        var spent = Calc.Spent(c, v.Now);
+        p.Children.Add(SplitBar(spent, height: 3, top: 3));
+        var facts = new List<string> { SplitText(spent) };
+        if (c.Waits is { Count: > 0 } w) facts.Add(WaitText(w.Count, spent.You, w.Kinds.GetValueOrDefault(Calc.Prompt)));
+        p.Children.Add(Txt(string.Join(" · ", facts), dim: true, wrap: true));
+        var more = new List<string> { c.Model };
+        if (Calc.RamOf(v.Snap.Ram, c) is double mb) more.Add(Fmt.Gb(mb));
+        if (ContextText(c) is string context) more.Add(context);
+        p.Children.Add(Txt(string.Join(" · ", more), dim: true));
+        return p;
     }
 
     void History(View v)
@@ -359,7 +652,7 @@ public sealed class FlowWindow : Window
         var days = Enumerable.Range(0, ChartDays).Reverse().Select(back => v.Today.AddDays(-back)).ToList();
         var sums = days.Select(d => Calc.DayTotal(history, Calc.DayKey(d))).ToList();
         var max = Math.Max(1, sums.Max(b => b.Active));
-        const double chartHeight = 56;
+        const double chartHeight = 40;
         var chart = new UniformGrid { Rows = 1, Columns = ChartDays, Height = chartHeight, Margin = new Thickness(0, 2, 0, 2) };
         for (var i = 0; i < days.Count; i++)
         {
@@ -371,7 +664,7 @@ public sealed class FlowWindow : Window
             }
             if (b.Active <= 0) col.Children.Add(new Rectangle { Height = 1, Fill = Ink.Track });
             // a transparent backing so the whole column answers the mouse
-            var cell = new Grid { Background = Brushes.Transparent, ToolTip = $"{days[i]:ddd d MMM} · {Fmt.Mins(b.Active)} active · {Fmt.Usd(b.CostUsd)}" };
+            var cell = new Grid { Background = Brushes.Transparent, ToolTip = $"{days[i]:ddd d MMM} · {Fmt.Mins(b.Active)} active · {SplitText(b)}" };
             cell.Children.Add(col);
             chart.Children.Add(cell);
         }
@@ -381,45 +674,90 @@ public sealed class FlowWindow : Window
         foreach (var (name, span) in new[] { ("Today", 1), ("7 days", 7), ("30 days", 30) })
         {
             var (sum, _) = Calc.SumHistory(history, v.Today, span);
-            panel.Children.Add(Row(name, $"{Fmt.Mins(sum.Active)} · {Fmt.Usd(sum.CostUsd)}", top: 6));
-            panel.Children.Add(SplitBar(sum, top: 2));
-            panel.Children.Add(Txt(sum.Active > 0 ? SplitText(sum) : "nothing saved yet", dim: true));
+            var right = sum.Active > 0 ? $"{Fmt.Mins(sum.Active)} · {SplitText(sum)}" : "nothing saved yet";
+            panel.Children.Add(Row(name, right, top: 3));
+            panel.Children.Add(SplitBar(sum, height: 3, top: 1));
             if (sum.Waits > 0) panel.Children.Add(Txt(WaitText(sum.Waits, sum.You, sum.Prompts), dim: true));
         }
 
         var (_, projects) = Calc.SumHistory(history, v.Today, 7);
-        if (projects.Count > 0) panel.Children.Add(Txt("Projects, 7 days", top: 8));
+        if (projects.Count > 0) panel.Children.Add(Txt("Projects, 7 days", top: 6));
         foreach (var (project, sum) in projects.Take(8))
         {
-            panel.Children.Add(Row(project, $"{Fmt.Mins(sum.Active)} · {Fmt.Usd(sum.CostUsd)}", dimLeft: true));
+            panel.Children.Add(Row(project, Fmt.Mins(sum.Active), dimLeft: true));
         }
 
         var today = Calc.SumHistory(history, v.Today, 1).Total;
-        Section("history", "History", $"today {Fmt.Mins(today.Active)} · {Fmt.Usd(today.CostUsd)}", panel);
+        Section("history", "History", $"today {Fmt.Mins(today.Active)}", panel);
     }
 
     void Memory(View v)
     {
         var r = v.Snap.Ram;
+        var use = v.Use ?? [];
         var panel = new StackPanel();
-        if (r is null)
+        if (r is null && use.Count == 0)
         {
             panel.Children.Add(Txt("No scan yet (every 30 s).", dim: true));
             Section("memory", "Memory", "", panel);
             return;
         }
         var low = Calc.IsRamLow(r);
-        panel.Children.Add(Txt($"{Fmt.Gb(r.FreeMB)} free of {Fmt.Gb(r.TotalMB)}", brush: low ? Ink.Bad : null));
-        panel.Children.Add(Bar([Math.Max(0, r.TotalMB - r.FreeMB), r.FreeMB], [low ? Ink.Bad : Ink.Idle, Ink.Track], 6, top: 2, bottom: 4));
-        foreach (var (c, mb) in v.Snap.Cards.Select(c => (c, mb: Calc.RamOf(r, c))).Where(x => x.mb is not null).OrderByDescending(x => x.mb))
+        if (r is not null)
         {
-            panel.Children.Add(Row(c.Project, Fmt.Gb(mb!.Value), dimLeft: true));
+            // working sets share pages, so the kinds can add up past what is in use: scaled to fit
+            var used = Math.Max(0, r.TotalMB - r.FreeMB);
+            var sum = use.Sum(u => u.Mb);
+            var scale = sum > used && sum > 0 ? used / sum : 1;
+            var values = use.Select(u => u.Mb * scale).ToList();
+            var brushes = use.Select(u => Ink.Kind(u.Kind)).ToList();
+            if (use.Count == 0 || sum < used)
+            {
+                values.Add(used - sum * scale); // what the scan did not place
+                brushes.Add(low ? Ink.Bad : Ink.Idle);
+            }
+            values.Add(r.FreeMB);
+            brushes.Add(Ink.Track);
+            panel.Children.Add(Bar([.. values], [.. brushes], 6, top: 2, bottom: 3));
         }
-        if (r.Gradle.Count > 0) panel.Children.Add(Row($"Gradle, {Fmt.Plural(r.Gradle.Count, "daemon")}", Fmt.Gb(r.Gradle.Mb), dimLeft: true));
-        Section("memory", "Memory", $"{Fmt.Gb(r.FreeMB)} free", panel);
+        if (use.Count > 0)
+        {
+            var legend = new WrapPanel { Margin = new Thickness(0, 0, 0, 3) };
+            foreach (var (kind, mb) in use)
+            {
+                var t = new TextBlock { Margin = new Thickness(0, 0, 10, 0) };
+                t.Inlines.Add(new System.Windows.Documents.Run("● ") { Foreground = Ink.Kind(kind), FontSize = 9 });
+                t.Inlines.Add(new System.Windows.Documents.Run($"{kind} {Fmt.Gb(mb)}") { Foreground = Ink.Idle });
+                legend.Children.Add(t);
+            }
+            panel.Children.Add(legend);
+        }
+        if (r is not null)
+        {
+            var groups = Calc.Groups(v.Snap.Cards, v.Now);
+            foreach (var (c, mb) in v.Snap.Cards.Select(c => (c, mb: Calc.RamOf(r, c))).Where(x => x.mb is not null).OrderByDescending(x => x.mb))
+            {
+                var g = groups.First(x => x.Cards.Contains(c));
+                var label = g.Cards.Count > 1 ? $"{c.Project} · {Calc.Label(c, g.Cards.IndexOf(c))}" : c.Project;
+                panel.Children.Add(Row(label, Fmt.Gb(mb!.Value), dimLeft: true));
+            }
+            if (r.Gradle.Count > 0) panel.Children.Add(Row($"Gradle, {Fmt.Plural(r.Gradle.Count, "daemon")}", Fmt.Gb(r.Gradle.Mb), dimLeft: true));
+        }
+        var summary = r is null ? "" : $"{Fmt.Gb(r.FreeMB)} free of {Fmt.Gb(r.TotalMB)}";
+        Section("memory", "Memory", summary, panel);
     }
 
     // ---- pieces ----
+
+    /// <summary>"context 108k of 200k tokens (54%)", or as much of it as the add-on sent.</summary>
+    static string? ContextText(Card c)
+    {
+        if (c.ContextPercent is not double pct) return null;
+        if (c.ContextTokens is double t && c.ContextWindow is double w) return $"context {Fmt.Tokens(t)} of {Fmt.Tokens(w)} tokens ({Math.Round(pct)}%)";
+        return $"context {Math.Round(pct)}%";
+    }
+
+    static string OneLine(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     static string SplitText(Bucket b)
     {
@@ -433,11 +771,11 @@ public sealed class FlowWindow : Window
         return prompts > 0 ? $"{text} · {Fmt.Plural(prompts.Value, "permission prompt")}" : text;
     }
 
-    static UIElement SplitBar(Bucket b, double top = 0) =>
-        Bar([b.Model, b.Tool, b.You], [Ink.Model, Ink.Tool, Ink.You], 6, top);
+    static FrameworkElement SplitBar(Bucket b, double height = 4, double top = 0) =>
+        Bar([b.Model, b.Tool, b.You], [Ink.Model, Ink.Tool, Ink.You], height, top);
 
     /// <summary>A flat bar divided in proportion to the values; an empty track when all are zero.</summary>
-    static UIElement Bar(double[] values, Brush[] brushes, double height, double top = 0, double bottom = 0)
+    static FrameworkElement Bar(double[] values, Brush[] brushes, double height, double top = 0, double bottom = 0)
     {
         var grid = new Grid { Height = height, Margin = new Thickness(0, top, 0, bottom) };
         if (values.Sum() <= 0)
@@ -479,32 +817,80 @@ public sealed class FlowWindow : Window
     }
 
     /// <summary>
-    /// A section that folds; whether it is folded is remembered between runs.
-    /// Made on first use and kept: later calls change its summary and content.
+    /// A section that folds and can be dragged by its grip to another place;
+    /// whether it is folded, and the order, are remembered between runs. Made
+    /// on first use and kept: later calls change its summary and content.
     /// </summary>
     void Section(string key, string title, string summary, UIElement content)
     {
         if (!_sections.TryGetValue(key, out var ex))
         {
-            var head = new DockPanel { Width = Inner - 28 };
+            var head = new DockPanel();
             var sum = Txt("", dim: true, trim: true);
             sum.Margin = new Thickness(8, 0, 0, 0);
             DockPanel.SetDock(sum, Dock.Right);
+            var grip = new TextBlock
+            {
+                Text = "⠇⠇", // two braille columns: a grip
+                Opacity = 0.45,
+                Margin = new Thickness(0, 0, 6, 0),
+                Cursor = Cursors.SizeAll,
+                Background = Brushes.Transparent,
+                ToolTip = "Drag to move this section",
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DockPanel.SetDock(grip, Dock.Left);
+            head.Children.Add(grip);
             head.Children.Add(sum);
             head.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold });
 
-            var made = new Expander { Header = head, IsExpanded = !_settings.Collapsed.Contains(key), Margin = new Thickness(0, 0, 0, 6) };
-            // a session folding inside this section raises the same events: only its own count
-            made.Expanded += (_, e) =>
+            var made = new Fold(head, !_settings.Collapsed.Contains(key), new Thickness(4, 3, 4, 3), Ink.Track, new Thickness(4, 3, 2, 2)) { Tag = key, Margin = new Thickness(0, 0, 0, 4), AllowDrop = true };
+
+            // pressing the grip must not fold the section; moving while pressed starts a drag
+            grip.PreviewMouseLeftButtonDown += (_, e) =>
             {
-                if (e.OriginalSource != made) return;
-                _settings.Collapsed.Remove(key);
-                _settings.Save();
+                _press = (key, e.GetPosition(this));
+                grip.CaptureMouse();
+                e.Handled = true;
             };
-            made.Collapsed += (_, e) =>
+            grip.PreviewMouseMove += (_, e) =>
             {
-                if (e.OriginalSource != made) return;
-                _settings.Collapsed.Add(key);
+                if (_press is not { } p || p.Key != key || e.LeftButton != MouseButtonState.Pressed) return;
+                var d = e.GetPosition(this) - p.At;
+                if (Math.Abs(d.Y) < SystemParameters.MinimumVerticalDragDistance && Math.Abs(d.X) < SystemParameters.MinimumHorizontalDragDistance) return;
+                _press = null;
+                grip.ReleaseMouseCapture();
+                DragDrop.DoDragDrop(grip, new DataObject("FlowSection", key), DragDropEffects.Move);
+            };
+            grip.PreviewMouseLeftButtonUp += (_, e) =>
+            {
+                _press = null;
+                grip.ReleaseMouseCapture();
+                e.Handled = true;
+            };
+            made.DragOver += (_, e) =>
+            {
+                e.Effects = e.Data.GetDataPresent("FlowSection") ? DragDropEffects.Move : DragDropEffects.None;
+                e.Handled = true;
+            };
+            made.Drop += (_, e) =>
+            {
+                if (e.Data.GetData("FlowSection") is not string moved || moved == key) return;
+                // dropped on the lower half of a section: after it; else before it
+                var after = e.GetPosition(made).Y > made.ActualHeight / 2;
+                var order = Calc.Order(_settings.SectionOrder, SectionKeys);
+                order.Remove(moved);
+                order.Insert(order.IndexOf(key) + (after ? 1 : 0), moved);
+                _settings.SectionOrder = order;
+                _settings.Save();
+                Arrange();
+                e.Handled = true;
+            };
+
+            made.Toggled += open =>
+            {
+                if (open) _settings.Collapsed.Remove(key);
+                else _settings.Collapsed.Add(key);
                 _settings.Save();
             };
             _sections[key] = ex = made;
@@ -513,6 +899,16 @@ public sealed class FlowWindow : Window
         }
         _summaries[key].Text = summary;
         ex.Visibility = Visibility.Visible;
-        if (!ReferenceEquals(ex.Content, content)) ex.Content = content;
+        if (!ReferenceEquals(ex.Body, content)) ex.Body = content;
+    }
+
+    /// <summary>Puts the sections in the saved order, under the notices; touches the list only when it differs.</summary>
+    void Arrange()
+    {
+        var order = Calc.Order(_settings.SectionOrder, SectionKeys).Where(_sections.ContainsKey).ToList();
+        var now = _body.Children.OfType<Fold>().Select(e => (string)e.Tag).ToList();
+        if (now.SequenceEqual(order)) return;
+        foreach (var key in order) _body.Children.Remove(_sections[key]);
+        foreach (var key in order) _body.Children.Add(_sections[key]);
     }
 }

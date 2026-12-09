@@ -6,3 +6,4 @@ node_modules/
 tray/**/bin/
 tray/**/obj/
 tray/publish/
+.superpowers/

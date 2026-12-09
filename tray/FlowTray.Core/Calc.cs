@@ -5,6 +5,12 @@ namespace FlowTray.Core;
 /// <summary>Where a limit's current pace leads. Exactly one of FullAt and AtReset is set.</summary>
 public sealed record Pace(double PerHour, long? FullAt, double? AtReset);
 
+/// <summary>One project's live sessions and their time summed.</summary>
+public sealed record ProjectGroup(string Project, List<Card> Cards, Bucket Spent);
+
+/// <summary>Steps done, all steps, and the index of the one in progress.</summary>
+public sealed record Steps(int Done, int Total, int? Current);
+
 public enum Light { Idle, Working, NeedsYou, Warning }
 
 /// <summary>The same sums the add-on's pane does, so both show the same figures.</summary>
@@ -132,6 +138,52 @@ public static class Calc
         return total;
     }
 
+    /// <summary>Sessions by project: a project with someone waiting first, then by name. Card order kept within.</summary>
+    public static List<ProjectGroup> Groups(IReadOnlyList<Card> cards, long now) =>
+        cards.GroupBy(c => c.Project, StringComparer.OrdinalIgnoreCase)
+            .Select(g =>
+            {
+                var spent = new Bucket();
+                foreach (var c in g) spent.Add(Spent(c, now));
+                return new ProjectGroup(g.First().Project, g.ToList(), spent);
+            })
+            .OrderBy(g => g.Cards.Any(c => c.Phase == "you") ? 0 : 1)
+            .ThenBy(g => g.Project, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>A session's task list as counts and where it stands; null with no tasks.</summary>
+    public static Steps? StepsOf(Card c)
+    {
+        if (c.Tasks.Count == 0) return null;
+        var cur = c.Tasks.FindIndex(t => t.Status == "in_progress");
+        return new Steps(c.Tasks.Count(t => t.Status == "completed"), c.Tasks.Count, cur < 0 ? null : cur);
+    }
+
+    /// <summary>A short name for a session: its model ("Opus 5.5"), numbered when its project has several (index -1: alone).</summary>
+    public static string Label(Card c, int indexInGroup)
+    {
+        var m = c.Model;
+        var tag = m.IndexOf('[');
+        if (tag > 0) m = m[..tag]; // "claude-opus-5-5[1m]": the context-size tag is not part of the name
+        if (m.StartsWith("claude-", StringComparison.OrdinalIgnoreCase))
+        {
+            var parts = m[7..].Split('-');
+            var family = parts[0].Length > 0 ? char.ToUpperInvariant(parts[0][0]) + parts[0][1..] : parts[0];
+            var version = string.Join('.', parts.Skip(1).TakeWhile(p => p.All(char.IsDigit) && p.Length <= 2));
+            m = version.Length > 0 ? $"{family} {version}" : family;
+        }
+        if (m.Length == 0) m = "session";
+        return indexInGroup < 0 ? m : $"{m} #{indexInGroup + 1}";
+    }
+
+    /// <summary>A saved order of keys made whole: unknown and repeated keys dropped, missing ones added in default order.</summary>
+    public static List<string> Order(IEnumerable<string>? saved, string[] all)
+    {
+        var order = (saved ?? []).Where(all.Contains).Distinct().ToList();
+        order.AddRange(all.Where(k => !order.Contains(k)));
+        return order;
+    }
+
     /// <summary>The tray icon's colour: someone waiting beats a warning beats working.</summary>
     public static Light LightOf(IReadOnlyList<Card> cards, bool hasWarning)
     {
@@ -150,6 +202,10 @@ public static class Area
     /// </summary>
     public static bool Overlaps((int L, int T, int R, int B) a, (int L, int T, int R, int B) b, int edge = 8) =>
         a.L < b.R - edge && b.L + edge < a.R && a.T < b.B - edge && b.T + edge < a.B;
+
+    /// <summary>Whether a point lies in one of the screens' work areas (left, top, right, bottom), not just the box around them all.</summary>
+    public static bool OnAnyScreen(double x, double y, IEnumerable<(double L, double T, double R, double B)> screens) =>
+        screens.Any(s => x >= s.L && x < s.R && y >= s.T && y < s.B);
 }
 
 public static class Fmt
@@ -166,7 +222,11 @@ public static class Fmt
     public static string Gb(double mb) =>
         mb >= 1024 ? (mb / 1024).ToString("0.0", CultureInfo.InvariantCulture) + " GB" : $"{Math.Round(mb)} MB";
 
-    public static string Usd(double usd) => "~$" + usd.ToString("0.00", CultureInfo.InvariantCulture);
+    /// <summary>A token count, short: 850, 108k, 1.5M.</summary>
+    public static string Tokens(double n) =>
+        n >= 1_000_000 ? (n / 1_000_000).ToString("0.#", CultureInfo.InvariantCulture) + "M"
+        : n >= 1000 ? $"{Math.Round(n / 1000)}k"
+        : $"{Math.Round(n)}";
 
     /// <summary>A clock time today, or with the weekday when on another day.</summary>
     public static string Clock(long epochMs, DateTime now)

@@ -5,12 +5,12 @@ A Claude Code add-on (a "mod") that shows what every running Claude session is d
 - **Status per session:** "Sent to Opus, LLM processing", "Java Gradle running: ./gradlew build", "Needs you: permission prompt", plus helper subagents as sub-rows.
 - **Time split:** how much time went to the LLM, to tools, and to waiting on you, per session and overall. Time the computer was asleep is left out.
 - **Waits:** how often each session stopped for you, the average wait, and how many of those were permission prompts (many of them means more could be allowlisted). Kept per day in History too.
-- **Plan usage:** the real 5-hour and weekly limit percentages from Claude itself, with the pace they are filling at and a warning when a limit would fill before it resets.
+- **Plan usage:** the real 5-hour and weekly limit percentages from Claude itself, with the pace they are filling at and a warning when a limit would fill before it resets (the tray app shows the two percentages only).
 - **What's next:** the current and next step of each session's task list, including the desktop app's own plan list.
 - **Needs you:** a Windows notification 10 seconds after a session starts waiting on you (cancelled if you answer first).
 - **RAM:** memory per session, Gradle daemons counted apart, and a suggestion of which session to close when memory runs low. It never closes anything itself.
 
-It opens as a small widget in each session; expand it, or type `/flow`, for the full panel.
+Type `/flow` in any session to open the panel. It no longer opens by itself in every session: the tray app below shows the same outside Claude.
 
 **No hooks to set up, nothing added to your calls.** Installing the plugin is all there is: it adds no hooks to `settings.json` and needs none. It runs inside Claude Code as plugin code, which Claude Code tells when a turn starts or a tool is called. On a tool call it only notes the tool's name in memory: no process is started, and nothing is written or sent per call (the shared store is written at most once a second, however many calls there were). It sends nothing to the LLM and uses no tokens.
 
@@ -35,16 +35,21 @@ claude plugin update follow-the-flow@follow-the-flow-local
 `tray/` holds Claude Flow, a small Windows program that shows the same data outside Claude: a tray icon and a popup with sections that fold. It only reads the add-on's store file (`~/.claude/plugins/store/follow-the-flow_*.json`), so the add-on must be installed, and it never touches a session.
 
 <p>
-  <img src="docs/images/tray-sessions.png" alt="The Claude Flow popup: the headline, memory per session, and three sessions with their status, task steps and time split" width="380" valign="top">
-  <img src="docs/images/tray-usage-history.png" alt="The lower part of the popup: plan usage with pace, the totals of the open sessions, and the 35-day history chart" width="380" valign="top">
+  <img src="docs/images/tray.png" alt="The Claude Flow popup: 5-hour and weekly usage in the header, sessions grouped by project with step dots, memory by kind of program, and the 35-day history" width="360" valign="top">
+  <img src="docs/images/tray-steps.png" alt="The same popup with its session rows opened: the current and next step, steps done, helpers, time split, waits, memory and context" width="360" valign="top">
 </p>
 
-*The popup, top and bottom, drawn from sample data.*
+*The popup, and with its session rows opened (click a row), drawn from sample sessions. Memory is this machine's own reading.*
 
-- **Tray icon:** grey when all sessions are idle, blue when one is working, orange with a count when sessions need you, red "!" when memory is low or a limit would fill before it resets. Hover for the headline and limits.
-- **Popup:** left-click the icon to open or hide it. Memory, Sessions, Plan usage, Open sessions and History (35-day chart; today, 7 and 30 days; projects) each fold, and stay as you left them. Drag it by its header; double-click the header to send it back to its corner.
+- **Tray icon:** grey when all sessions are idle, blue when one is working, orange with a count when sessions need you, red "!" when memory is low. Hover for the headline and limits.
+- **Popup:** left-click the icon to open or hide it. The header shows the 5-hour and weekly percentages (hover for reset time and pace).
+  - **Sessions** are grouped by project (a repository's worktrees count as the project). Each project shows its LLM / Tools / You split. Under it, one row per session: a dot in its phase colour, its model, what it is doing, a dot per task step with the current step larger in the phase colour, and context %. Click a row for the steps in words, helpers, waits, memory and context tokens.
+  - **Memory** shows one bar split by Claude, Docker, Browsers, Java, Windows and Other (the tray reads Windows' process list every 30 seconds), then memory per session.
+  - **History**: a 35-day chart; today, 7 and 30 days; projects.
+  - Sections fold and stay as you left them. Drag a section by its grip (⠇⠇) to reorder it. Drag the window by its header and resize it from any edge; it remembers both. Double-click the header to send it back to its corner.
+  - **Text size:** Ctrl + mouse wheel, or Ctrl + plus / minus (Ctrl 0 for the default), over the popup; or **Text size** in the tray icon's menu. The window widens with it.
 - **Staying on top:** it stays above other windows while you work elsewhere. When the window you switch to lies over the popup (a maximised app on the same screen, say), the popup drops behind that one, and comes back on top when you move to a window that does not. **Always on top** keeps it above everything.
-- **Right-click menu:** Open, Always on top, Start when I sign in, Exit.
+- **Right-click menu:** Open, Text size, Always on top, Start when I sign in, Exit.
 - **Pace trail:** it keeps its own trail of limit readings in `%LOCALAPPDATA%\FollowTheFlow`, so the pace survives sessions closing.
 
 Build and run (needs the .NET 10 SDK):
@@ -57,7 +62,7 @@ dotnet publish tray\FlowTray -c Release -r win-x64 --self-contained false -p:Pub
 tray\publish\FlowTray.exe
 ```
 
-Tests: `dotnet test tray\FlowTray.Tests`. To draw the window into a picture without opening it: `FlowTray.exe --snapshot out.png` (add `--store <file>` to read another store file).
+Tests: `dotnet test tray\FlowTray.Tests`. To draw the window into a picture without opening it: `FlowTray.exe --snapshot out.png` (add `--store <file>` to read another store file, `--open` to open every session row). A picture uses the default layout, not your own.
 
 ## Layout
 

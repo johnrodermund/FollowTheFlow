@@ -59,6 +59,9 @@ public sealed class Card
     public Dictionary<string, double> Spent { get; set; } = new();
     public double? CostUsd { get; set; }
     public double? ContextPercent { get; set; }
+    /// <summary>Tokens the last response was answered over, and the model's window (add-on 0.5.3 on).</summary>
+    public double? ContextTokens { get; set; }
+    public double? ContextWindow { get; set; }
     public List<Limit> Limits { get; set; } = new();
     public long? MeasuredAt { get; set; }
     public List<Helper> Helpers { get; set; } = new();

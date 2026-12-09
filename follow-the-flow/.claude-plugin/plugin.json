@@ -1,6 +1,6 @@
 {
   "name": "follow-the-flow",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "description": "A pane showing what every Claude session is doing, how often it waits on you, and how fast your plan limits fill",
   "types": "./types/index.d.ts"
 }
