@@ -1,4 +1,10 @@
-export type Phase = 'model' | 'tool' | 'you' | 'idle'
+/**
+ * What a session is doing: `model` (its own turn, between tool calls), `tool`
+ * (its own tool call running), `agents` (its turn is over but background
+ * agents it started still run), `you` (waiting on the person) or `idle`.
+ * Cards and buckets saved before v0.6 have no `agents`: read it as 0.
+ */
+export type Phase = 'model' | 'tool' | 'agents' | 'you' | 'idle'
 
 export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 
@@ -34,9 +40,15 @@ export type RamInfo = {
 /**
  * One project's totals for one day: milliseconds per phase, API-equivalent
  * dollars, and how often its sessions stopped to wait on the user (`prompts`:
- * the permission prompts among those). Buckets saved before v0.5 have no counts.
+ * the permission prompts among those). Buckets saved before v0.5 have no counts,
+ * and before v0.6 no `agents`.
  */
-export type Bucket = Record<Phase, number> & { costUsd: number; waits?: number; prompts?: number }
+export type Bucket = Record<Exclude<Phase, 'agents'>, number> & {
+  agents?: number
+  costUsd: number
+  waits?: number
+  prompts?: number
+}
 
 /** How often a session stopped to wait on the user; `kinds` counts by what it waited on. */
 export type Waits = { count: number; kinds: Record<string, number> }

@@ -17,7 +17,7 @@ public enum Light { Idle, Working, NeedsYou, Warning }
 public static class Calc
 {
     public const string Prompt = "permission prompt";
-    public static readonly string[] Phases = ["model", "tool", "you", "idle"];
+    public static readonly string[] Phases = ["model", "tool", "agents", "you", "idle"];
 
     const long Hour = 3_600_000;
     const long PaceMinSpanMs = 10 * 60_000;
@@ -27,16 +27,20 @@ public static class Calc
     {
         double of(string phase) =>
             c.Spent.GetValueOrDefault(phase) + (c.Phase == phase ? Math.Max(0, now - c.Since) : 0);
-        return new Bucket { Model = of("model"), Tool = of("tool"), You = of("you"), Idle = of("idle") };
+        return new Bucket { Model = of("model"), Tool = of("tool"), Agents = of("agents"), You = of("you"), Idle = of("idle") };
     }
 
-    /// <summary>Whole percentages of active time (idle left out); null with no activity.</summary>
-    public static (int Model, int Tool, int You)? Split(double model, double tool, double you)
+    /// <summary>
+    /// Whole percentages of active time (idle left out); null with no activity.
+    /// Model and Tool are the main loop's own; Agents is time after its turn
+    /// ended while background agents it started kept working.
+    /// </summary>
+    public static (int Model, int Tool, int Agents, int You)? Split(Bucket b)
     {
-        var act = model + tool + you;
+        var act = b.Active;
         if (act <= 0) return null;
         int p(double ms) => (int)Math.Round(ms / act * 100);
-        return (p(model), p(tool), p(you));
+        return (p(b.Model), p(b.Tool), p(b.Agents), p(b.You));
     }
 
     /// <summary>The newest limit readings any session holds: the limits are the account's.</summary>
@@ -189,7 +193,7 @@ public static class Calc
     {
         if (cards.Any(c => c.Phase == "you")) return Light.NeedsYou;
         if (hasWarning) return Light.Warning;
-        return cards.Any(c => c.Phase is "model" or "tool") ? Light.Working : Light.Idle;
+        return cards.Any(c => c.Phase is "model" or "tool" or "agents") ? Light.Working : Light.Idle;
     }
 }
 

@@ -38,6 +38,9 @@ const ram = atom({ plugin: 'follow-the-flow', key: 'ram' } as const, null, {
 
 let card: Card | undefined
 let inFlight = 0
+// Between the main loop's turn.start and its turn.complete. After it, a busy
+// session is waiting on background agents, not on the model.
+let turnOpen = false
 let lastToolActivity = ''
 let dirty = false
 let lastBoardJson = ''
@@ -73,13 +76,14 @@ async function commitHistory($: EngineInterface) {
   const delta: Required<Bucket> = {
     model: Math.max(0, spent.model - prev.spent.model),
     tool: Math.max(0, spent.tool - prev.spent.tool),
+    agents: Math.max(0, spent.agents - (prev.spent.agents ?? 0)),
     you: Math.max(0, spent.you - prev.spent.you),
     idle: Math.max(0, spent.idle - prev.spent.idle),
     costUsd: Math.max(0, cost - prev.costUsd),
     waits: Math.max(0, waits - (prev.waits ?? 0)),
     prompts: Math.max(0, prompts - (prev.prompts ?? 0)),
   }
-  if (delta.model + delta.tool + delta.you + delta.idle + delta.waits === 0 && delta.costUsd === 0) return
+  if (delta.model + delta.tool + delta.agents + delta.you + delta.idle + delta.waits === 0 && delta.costUsd === 0) return
   const key = HISTORY_PREFIX + dayKey()
   const project = card.project
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -89,6 +93,7 @@ async function commitHistory($: EngineInterface) {
     day[project] = {
       model: b.model + delta.model,
       tool: b.tool + delta.tool,
+      agents: (b.agents ?? 0) + delta.agents,
       you: b.you + delta.you,
       idle: b.idle + delta.idle,
       costUsd: b.costUsd + delta.costUsd,
@@ -128,18 +133,19 @@ async function readHistory($: EngineInterface) {
 
 /** Sums buckets across days and projects; also totals per project. */
 function sumHistory(h: History, days: string[]) {
-  const total: Required<Bucket> = { model: 0, tool: 0, you: 0, idle: 0, costUsd: 0, waits: 0, prompts: 0 }
+  const total: Required<Bucket> = { model: 0, tool: 0, agents: 0, you: 0, idle: 0, costUsd: 0, waits: 0, prompts: 0 }
   const byProject: Record<string, number> = {}
   for (const d of days) {
     for (const [project, b] of Object.entries(h[d] ?? {})) {
       total.model += b.model
       total.tool += b.tool
+      total.agents += b.agents ?? 0
       total.you += b.you
       total.idle += b.idle
       total.costUsd += b.costUsd
       total.waits += b.waits ?? 0
       total.prompts += b.prompts ?? 0
-      byProject[project] = (byProject[project] ?? 0) + b.model + b.tool + b.you
+      byProject[project] = (byProject[project] ?? 0) + b.model + b.tool + (b.agents ?? 0) + b.you
     }
   }
   const top = Object.entries(byProject)
@@ -170,7 +176,18 @@ $os = Get-CimInstance Win32_OperatingSystem
    perPid = $per; gradle = @{ count = $g.Count; mb = [math]::Round((($g | Measure-Object WorkingSetSize -Sum).Sum) / 1MB) } } | ConvertTo-Json -Compress -Depth 4
 `
 
-const emptySpent = (): Record<Phase, number> => ({ model: 0, tool: 0, you: 0, idle: 0 })
+const PHASES = ['model', 'tool', 'agents', 'you', 'idle'] as const
+const emptySpent = (): Record<Phase, number> => ({ model: 0, tool: 0, agents: 0, you: 0, idle: 0 })
+
+/** Where a busy session stands with no tool of its own running: its own turn, or its background agents'. */
+function busyPhase(): [Phase, string] {
+  return turnOpen ? ['model', thinking()] : ['agents', helpersText()]
+}
+
+function helpersText(): string {
+  const n = card?.helpers.length ?? 0
+  return n > 0 ? `Waiting on ${n} background agent${n === 1 ? '' : 's'}` : 'Waiting on background agents'
+}
 const thinking = () => `Sent to ${card?.model ?? 'model'}, LLM processing`
 
 function field(e: unknown, name: string): string {
@@ -291,6 +308,9 @@ async function ensureCard($: EngineInterface) {
   const saved = await read($, savedCard)
   if (saved && saved.id === id) {
     card = JSON.parse(JSON.stringify(saved)) as Card // a copy: the stored value is not ours to mutate
+    // a card saved before v0.6 has no agents time
+    card.spent = { ...emptySpent(), ...card.spent }
+    turnOpen = card.phase === 'model' || card.phase === 'tool'
     return
   }
   const t = Date.now()
@@ -314,7 +334,10 @@ async function ensureCard($: EngineInterface) {
   }
   const state = (await $.session.info()).state
   if (state?.status === 'waiting') applyPhase('you', `Needs you: ${state.waitingFor ?? 'input'}`, state.waitingFor)
-  else if (state?.status === 'busy') applyPhase('model', thinking())
+  else if (state?.status === 'busy') {
+    turnOpen = true // most likely a turn under way
+    applyPhase('model', thinking())
+  }
   dirty = true
 }
 
@@ -553,7 +576,22 @@ export const register: Register = on => {
         card.project = project
         dirty = true
       }
+      turnOpen = true
       if (inFlight === 0) applyPhase('model', thinking())
+    }
+    return next(e)
+  })
+
+  on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined && card) {
+      // The main loop's turn is over. A session still busy now waits on its
+      // background agents; session.state idle settles it once they are done.
+      turnOpen = false
+      inFlight = 0
+      if (card.phase === 'model' || card.phase === 'tool') {
+        if (card.helpers.length > 0) applyPhase('agents', helpersText())
+        else applyPhase('idle', 'Idle (turn finished)')
+      }
     }
     return next(e)
   })
@@ -579,7 +617,7 @@ export const register: Register = on => {
       return ran
     } finally {
       inFlight = Math.max(0, inFlight - 1)
-      if (card?.phase === 'tool' && inFlight === 0) applyPhase('model', thinking())
+      if (card?.phase === 'tool' && inFlight === 0) applyPhase(...busyPhase())
     }
   }).catch(($, e, next) => (next.called ? next(e) : next(e)))
 
@@ -607,15 +645,17 @@ export const register: Register = on => {
       }
     } else if (e.status === 'idle') {
       inFlight = 0
+      turnOpen = false
       if (card && isAppPlan && !card.tasks.some(x => x.status === 'pending')) {
         // the app checks off the last step when the turn ends
         card.tasks = card.tasks.map(x => (x.status === 'in_progress' ? { ...x, status: 'completed' } : x))
       }
       applyPhase('idle', 'Idle (turn finished)')
     } else if (card && (card.phase === 'you' || card.phase === 'idle')) {
-      // back to busy, e.g. a permission was granted mid tool call
+      // back to busy: a permission granted mid tool call, or background agents
+      // still running (or newly started) after the main turn ended
       if (inFlight > 0) applyPhase('tool', lastToolActivity)
-      else applyPhase('model', thinking())
+      else applyPhase(...busyPhase())
     }
     return next(e)
   })
@@ -632,6 +672,7 @@ export const register: Register = on => {
         since: Date.now(),
       }
       card.helpers = [...card.helpers.filter(x => x.id !== h.id), h]
+      if (card.phase === 'agents') card.activity = helpersText()
       dirty = true
     }
     return res
@@ -640,6 +681,7 @@ export const register: Register = on => {
   on('agent.report', async ($, e, next) => {
     if (card) {
       card.helpers = card.helpers.filter(x => x.id !== e.agentId)
+      if (card.phase === 'agents') card.activity = helpersText()
       dirty = true
     }
     return next(e)
@@ -668,6 +710,7 @@ export const register: Register = on => {
       const id = card.id
       card = undefined
       inFlight = 0
+      turnOpen = false
       await $.store.delete(PREFIX + id).catch(() => undefined)
       await update($, savedCard, () => null).catch(() => undefined)
     }
@@ -681,15 +724,20 @@ export const register: Register = on => {
     const latest = cards
       .filter(c => c.limits.length > 0 && c.measuredAt !== undefined)
       .sort((a, b) => (b.measuredAt ?? 0) - (a.measuredAt ?? 0))[0]
-    const icon: Record<Phase, string> = { model: '🧠', tool: '⚙️', you: '🙋', idle: '💤' }
+    const icon: Record<Phase, string> = { model: '🧠', tool: '⚙️', agents: '🤖', you: '🙋', idle: '💤' }
     const label = (k: string) => (k === 'five_hour' ? '5-hour' : k === 'seven_day' ? 'Weekly' : k)
 
     // Overall split across every session, idle left out of the percentages.
-    const total = { model: 0, tool: 0, you: 0, idle: 0 }
+    // a card from a session still on an older version has no agents time
+    const spentOf = (c: Card): Record<Phase, number> => {
+      const s = { ...emptySpent(), ...c.spent }
+      s[c.phase] += t - c.since
+      return s
+    }
+    const total = emptySpent()
     for (const c of cards) {
-      for (const p of ['model', 'tool', 'you', 'idle'] as const) {
-        total[p] += c.spent[p] + (c.phase === p ? t - c.since : 0)
-      }
+      const s = spentOf(c)
+      for (const p of PHASES) total[p] += s[p]
     }
     const waitCount = cards.reduce((n, c) => n + (c.waits?.count ?? 0), 0)
     const waitLine = (count: number, youMs: number) => `🙋 ${count} wait${count === 1 ? '' : 's'} · avg ${brief(youMs / count)}`
@@ -708,11 +756,13 @@ export const register: Register = on => {
     // Laid out for a narrow, tall column: short stacked lines, long text clipped.
     const width = Math.max(20, e.props.bodyColumns || 40)
     const clip = (s: string, room = width) => (s.length > room ? `${s.slice(0, Math.max(1, room - 1))}…` : s)
-    const triple = (m: number, tl: number, y: number) => {
-      const act = m + tl + y
+    // Active time split: the main loop's model and tools, its background agents, you.
+    const split = (b: { model: number; tool: number; agents?: number; you: number }) => {
+      const ag = b.agents ?? 0
+      const act = b.model + b.tool + ag + b.you
       if (act === 0) return 'No activity yet'
       const p = (ms: number) => Math.round((ms / act) * 100)
-      return `🧠 ${p(m)}%  ⚙️ ${p(tl)}%  🙋 ${p(y)}%`
+      return `🧠 ${p(b.model)}%  ⚙️ ${p(b.tool)}%  🤖 ${p(ag)}%  🙋 ${p(b.you)}%`
     }
 
     const hist = await read($, history)
@@ -720,10 +770,10 @@ export const register: Register = on => {
     const today = sumHistory(hist, [week[0] ?? dayKey()])
     const last7 = sumHistory(hist, week)
     const histBlock = (name: string, b: Required<Bucket>) => {
-      const act = b.model + b.tool + b.you
+      const act = b.model + b.tool + b.agents + b.you
       const rows = [
         `${name} · ${mins(act)} · ~$${b.costUsd.toFixed(2)}`,
-        `   ${act > 0 ? triple(b.model, b.tool, b.you) : 'nothing saved yet'}`,
+        `   ${act > 0 ? split(b) : 'nothing saved yet'}`,
       ]
       if (b.waits > 0) rows.push(`   ${waitLine(b.waits, b.you)}`, `   ${b.prompts} permission prompt${b.prompts === 1 ? '' : 's'}`)
       return rows
@@ -738,7 +788,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column">
           <Text bold>{clip(headline)}</Text>
-          <Text>{triple(total.model, total.tool, total.you)}</Text>
+          <Text>{clip(split(total))}</Text>
           <Text dimColor>{clip(usageShort)}</Text>
           {filling?.p?.fullAt !== undefined && (
             <Text>{clip(`⚠️ ${label(filling.l.kind)} full ~${resetLabel(filling.p.fullAt)}`)}</Text>
@@ -769,7 +819,7 @@ export const register: Register = on => {
 
         {cards.length === 0 && <Text dimColor>No sessions reporting yet.</Text>}
         {cards.map(c => {
-          const spent = { ...c.spent, [c.phase]: c.spent[c.phase] + (t - c.since) }
+          const spent = spentOf(c)
           const mb = ramOf(c)
           const tasks = c.tasks ?? []
           const cur = tasks.find(x => x.status === 'in_progress')
@@ -796,7 +846,7 @@ export const register: Register = on => {
                   <Text dimColor>{clip(`     ${hp.model} · ${hp.activity} · ${mins(t - hp.since)}`)}</Text>
                 </Box>
               ))}
-              <Text dimColor>{`   ${triple(spent.model, spent.tool, spent.you)}`}</Text>
+              <Text dimColor>{clip(`   ${split(spent)}`)}</Text>
               {waits && waits.count > 0 && (
                 <Text dimColor>
                   {clip(`   ${waitLine(waits.count, spent.you)}${prompts > 0 ? ` · ${prompts} prompt${prompts === 1 ? '' : 's'}` : ''}`)}
@@ -809,8 +859,8 @@ export const register: Register = on => {
         })}
 
         <Text bold>Now, all sessions</Text>
-        <Text>{`   ${triple(total.model, total.tool, total.you)}`}</Text>
-        <Text dimColor>{`   🧠 ${mins(total.model)}  ⚙️ ${mins(total.tool)}`}</Text>
+        <Text>{clip(`   ${split(total)}`)}</Text>
+        <Text dimColor>{`   🧠 ${mins(total.model)}  ⚙️ ${mins(total.tool)}  🤖 ${mins(total.agents)}`}</Text>
         <Text dimColor>{`   🙋 ${mins(total.you)}  💤 ${mins(total.idle)}`}</Text>
         {waitCount > 0 && <Text dimColor>{`   ${waitLine(waitCount, total.you)}`}</Text>}
         <Text> </Text>

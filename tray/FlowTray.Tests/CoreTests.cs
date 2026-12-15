@@ -47,8 +47,22 @@ public class CoreTests
         var spent = Calc.Spent(c, Now);
 
         Assert.Equal(5 * Min, spent.Tool);
-        Assert.Equal((55, 45, 0), Calc.Split(spent.Model, spent.Tool, spent.You));
-        Assert.Null(Calc.Split(0, 0, 0));
+        Assert.Equal((55, 45, 0, 0), Calc.Split(spent));
+        Assert.Null(Calc.Split(new Bucket()));
+    }
+
+    [Fact]
+    public void Time_waiting_on_background_agents_is_its_own_share()
+    {
+        // a card from add-on 0.6: the turn ended 30 minutes ago, its helpers still run
+        var c = new Card { Phase = "agents", Since = Now - 30 * Min, Spent = new() { ["model"] = 6 * Min, ["tool"] = 4 * Min, ["agents"] = 60 * Min } };
+
+        var spent = Calc.Spent(c, Now);
+
+        Assert.Equal(90 * Min, spent.Agents);
+        Assert.Equal(100 * Min, spent.Active);
+        Assert.Equal((6, 4, 90, 0), Calc.Split(spent));
+        Assert.Equal(Light.Working, Calc.LightOf([c], hasWarning: false));
     }
 
     [Fact]

@@ -3,7 +3,7 @@
 A Claude Code add-on (a "mod") that shows what every running Claude session is doing, in one panel inside the Claude desktop app.
 
 - **Status per session:** "Sent to Opus, LLM processing", "Java Gradle running: ./gradlew build", "Needs you: permission prompt", plus helper subagents as sub-rows.
-- **Time split:** how much time went to the LLM, to tools, and to waiting on you, per session and overall. Time the computer was asleep is left out.
+- **Time split:** how much time went to the LLM, to tools, to background agents, and to waiting on you, per session and overall. LLM and tools are the session's own turn; **agents** is time after its turn ended while background agents it started kept working (a Gradle build in a subagent, say), which before v0.6 was counted as LLM. Time the computer was asleep is left out.
 - **Waits:** how often each session stopped for you, the average wait, and how many of those were permission prompts (many of them means more could be allowlisted). Kept per day in History too.
 - **Plan usage:** the real 5-hour and weekly limit percentages from Claude itself, with the pace they are filling at and a warning when a limit would fill before it resets (the tray app shows the two percentages only).
 - **What's next:** the current and next step of each session's task list, including the desktop app's own plan list.
@@ -43,7 +43,7 @@ claude plugin update follow-the-flow@follow-the-flow-local
 
 - **Tray icon:** grey when all sessions are idle, blue when one is working, orange with a count when sessions need you, red "!" when memory is low. Hover for the headline and limits.
 - **Popup:** left-click the icon to open or hide it. The header shows the 5-hour and weekly percentages (hover for reset time and pace).
-  - **Sessions** are grouped by project (a repository's worktrees count as the project). Each project shows its LLM / Tools / You split. Under it, one row per session: a dot in its phase colour, its model, what it is doing, a dot per task step with the current step larger in the phase colour, and context %. Click a row for the steps in words, helpers, waits, memory and context tokens.
+  - **Sessions** are grouped by project (a repository's worktrees count as the project). Each project shows its LLM / Tools / Agents / You split (a share at 0% is left out). Under it, one row per session: a dot in its phase colour, its model, what it is doing, a dot per task step with the current step larger in the phase colour, and context %. Click a row for the steps in words, helpers, waits, memory and context tokens.
   - **Memory** shows one bar split by Claude, Docker, Browsers, Java, Windows and Other (the tray reads Windows' process list every 30 seconds), then memory per session.
   - **History**: a 35-day chart; today, 7 and 30 days; projects.
   - Sections fold and stay as you left them. Drag a section by its grip (⠇⠇) to reorder it. Drag the window by its header and resize it from any edge; it remembers both. Double-click the header to send it back to its corner.

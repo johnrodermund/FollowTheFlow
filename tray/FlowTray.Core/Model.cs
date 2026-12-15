@@ -50,7 +50,7 @@ public sealed class Card
     public string? Pid { get; set; }
     public string Project { get; set; } = "";
     public string Model { get; set; } = "";
-    /// <summary>model, tool, you or idle.</summary>
+    /// <summary>model, tool, agents (turn over, background agents running), you or idle.</summary>
     public string Phase { get; set; } = "idle";
     public string Activity { get; set; } = "";
     public string? WaitingFor { get; set; }
@@ -90,18 +90,21 @@ public sealed class Bucket
 {
     public double Model { get; set; }
     public double Tool { get; set; }
+    /// <summary>The main turn over, its background agents still running (add-on 0.6 on; 0 before).</summary>
+    public double Agents { get; set; }
     public double You { get; set; }
     public double Idle { get; set; }
     public double CostUsd { get; set; }
     public double Waits { get; set; }
     public double Prompts { get; set; }
 
-    public double Active => Model + Tool + You;
+    public double Active => Model + Tool + Agents + You;
 
     public void Add(Bucket b)
     {
         Model += b.Model;
         Tool += b.Tool;
+        Agents += b.Agents;
         You += b.You;
         Idle += b.Idle;
         CostUsd += b.CostUsd;

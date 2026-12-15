@@ -16,6 +16,7 @@ static class Ink
 {
     public static readonly Brush Model = Hex("#4C8DF6");
     public static readonly Brush Tool = Hex("#2BB3A3");
+    public static readonly Brush Agents = Hex("#C26DBC");
     public static readonly Brush You = Hex("#F29D38");
     public static readonly Brush Idle = Hex("#8A8F98");
     public static readonly Brush Bad = Hex("#E5534B");
@@ -32,7 +33,7 @@ static class Ink
         _ => Hex("#5B6170"),
     };
 
-    public static Brush Of(string phase) => phase switch { "model" => Model, "tool" => Tool, "you" => You, _ => Idle };
+    public static Brush Of(string phase) => phase switch { "model" => Model, "tool" => Tool, "agents" => Agents, "you" => You, _ => Idle };
 
     /// <summary>The window's own backing, to go with the system's light or dark controls.</summary>
     public static Brush Back => IsDark ? Hex("#202020") : Hex("#F3F3F3");
@@ -483,7 +484,7 @@ public sealed class FlowWindow : Window
         }
         foreach (var g in groups) Group(v, g);
 
-        var working = v.Snap.Cards.Count(c => c.Phase is "model" or "tool");
+        var working = v.Snap.Cards.Count(c => c.Phase is "model" or "tool" or "agents");
         var summary = $"{v.Snap.Cards.Count} open · {working} working";
         if (v.NeedYou.Count > 0) summary += $" · {v.NeedYou.Count} need you";
         Section("sessions", "Sessions", summary, _groupList);
@@ -510,13 +511,15 @@ public sealed class FlowWindow : Window
         head.RowDefinitions.Add(new RowDefinition());
 
         var line = new DockPanel();
-        var split = Calc.Split(g.Spent.Model, g.Spent.Tool, g.Spent.You);
+        var split = Calc.Split(g.Spent);
         var figures = new StackPanel { Orientation = Orientation.Horizontal };
         if (split is { } s)
         {
-            figures.Children.Add(Pct("LLM", s.Model, Ink.Model));
-            figures.Children.Add(Pct("Tools", s.Tool, Ink.Tool));
-            figures.Children.Add(Pct("You", s.You, Ink.You));
+            // a share at 0% is left out, to leave the project's name room
+            foreach (var (label, pct, brush) in new[] { ("LLM", s.Model, Ink.Model), ("Tools", s.Tool, Ink.Tool), ("Agents", s.Agents, Ink.Agents), ("You", s.You, Ink.You) })
+            {
+                if (pct > 0) figures.Children.Add(Pct(label, pct, brush));
+            }
         }
         DockPanel.SetDock(figures, Dock.Right);
         line.Children.Add(figures);
@@ -648,7 +651,7 @@ public sealed class FlowWindow : Window
         var history = v.Snap.History;
         var panel = new StackPanel();
 
-        // one column per day, oldest on the left, each stacked LLM / tools / you
+        // one column per day, oldest on the left, each stacked LLM / tools / agents / you
         var days = Enumerable.Range(0, ChartDays).Reverse().Select(back => v.Today.AddDays(-back)).ToList();
         var sums = days.Select(d => Calc.DayTotal(history, Calc.DayKey(d))).ToList();
         var max = Math.Max(1, sums.Max(b => b.Active));
@@ -658,7 +661,7 @@ public sealed class FlowWindow : Window
         {
             var b = sums[i];
             var col = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(1, 0, 1, 0) };
-            foreach (var (ms, brush) in new[] { (b.You, Ink.You), (b.Tool, Ink.Tool), (b.Model, Ink.Model) })
+            foreach (var (ms, brush) in new[] { (b.You, Ink.You), (b.Agents, Ink.Agents), (b.Tool, Ink.Tool), (b.Model, Ink.Model) })
             {
                 if (ms > 0) col.Children.Add(new Rectangle { Height = Math.Max(1, ms / max * chartHeight), Fill = brush });
             }
@@ -761,8 +764,9 @@ public sealed class FlowWindow : Window
 
     static string SplitText(Bucket b)
     {
-        var s = Calc.Split(b.Model, b.Tool, b.You);
-        return s is null ? "No activity yet" : $"LLM {s.Value.Model}% · Tools {s.Value.Tool}% · You {s.Value.You}%";
+        if (Calc.Split(b) is not { } s) return "No activity yet";
+        var agents = s.Agents > 0 ? $" · Agents {s.Agents}%" : "";
+        return $"LLM {s.Model}% · Tools {s.Tool}%{agents} · You {s.You}%";
     }
 
     static string WaitText(double count, double youMs, double? prompts)
@@ -772,7 +776,7 @@ public sealed class FlowWindow : Window
     }
 
     static FrameworkElement SplitBar(Bucket b, double height = 4, double top = 0) =>
-        Bar([b.Model, b.Tool, b.You], [Ink.Model, Ink.Tool, Ink.You], height, top);
+        Bar([b.Model, b.Tool, b.Agents, b.You], [Ink.Model, Ink.Tool, Ink.Agents, Ink.You], height, top);
 
     /// <summary>A flat bar divided in proportion to the values; an empty track when all are zero.</summary>
     static FrameworkElement Bar(double[] values, Brush[] brushes, double height, double top = 0, double bottom = 0)
