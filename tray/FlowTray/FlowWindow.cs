@@ -765,8 +765,10 @@ public sealed class FlowWindow : Window
     static string SplitText(Bucket b)
     {
         if (Calc.Split(b) is not { } s) return "No activity yet";
-        var agents = s.Agents > 0 ? $" · Agents {s.Agents}%" : "";
-        return $"LLM {s.Model}% · Tools {s.Tool}%{agents} · You {s.You}%";
+        // a share at 0% is left out, so the line fits
+        var parts = new[] { ("LLM", s.Model), ("Tools", s.Tool), ("Agents", s.Agents), ("You", s.You) }
+            .Where(x => x.Item2 > 0).Select(x => $"{x.Item1} {x.Item2}%");
+        return string.Join(" · ", parts);
     }
 
     static string WaitText(double count, double youMs, double? prompts)
