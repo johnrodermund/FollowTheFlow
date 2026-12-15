@@ -129,7 +129,15 @@ test('after its turn, a session waiting on background agents counts agents time,
   on('session.state', (_, e) => ({ status: e.status }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('turn.complete', () => ({ text: '' }))
-  on('tool.call', () => ({ result: {} }))
+  on('tool.call', (_, e) => {
+    if (e.agentId !== undefined) {
+      const until = Date.now() + 25 // a subagent's tool that takes a little real time
+      while (Date.now() < until) {
+        // wait
+      }
+    }
+    return { result: {} }
+  })
   on('agent.spawn', () => ({ model: 'sonnet', agentId: 'h1' }))
   on('agent.report', (_, e) => ({ text: e.text }))
   on('store.set', (_, e) => {
@@ -161,6 +169,10 @@ test('after its turn, a session waiting on background agents counts agents time,
   await flush()
   expect(stored?.phase).toBe('agents')
   expect(stored?.activity).toBe('Waiting on 1 background agent')
+  // the helper's tool time is its own, and the session's agent work
+  expect(stored?.helpers[0]?.phase).toBe('model')
+  expect(stored?.helpers[0]?.spent?.tool).toBeGreaterThanOrEqual(25)
+  expect(stored?.agentWork?.tool).toBeGreaterThanOrEqual(25)
 
   // a prompt in the helper, answered: back to agents, since the main turn is over
   await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' })
@@ -175,6 +187,8 @@ test('after its turn, a session waiting on background agents counts agents time,
   await flush()
   expect(stored?.phase).toBe('idle')
   expect(stored?.helpers).toEqual([])
+  // its work stays with the session once its row is gone
+  expect(stored?.agentWork?.tool).toBeGreaterThanOrEqual(25)
 
   // a turn with no helpers ends straight in idle
   await $.turn.start({ text: 'again', turnId: 't2' })
@@ -231,6 +245,49 @@ test('the pane shows waits and the pace of a limit that fills before it resets',
   const widget = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, placement: 'widget' } })
   expect((await widget.find({ type: 'Text', text: /full/ }))?.text).toMatch(/^⚠️ 5-hour full ~\d\d:\d\d$/)
   await widget.unmount()
+})
+
+test('the pane shows the agents\' own work apart: per helper, per session and in history', async ($, on) => {
+  const t = Date.now()
+  const cards = [
+    card({
+      phase: 'agents',
+      agentWork: { model: 20 * MIN, tool: 60 * MIN },
+      helpers: [
+        {
+          id: 'h1',
+          name: 'Builder',
+          type: 'general-purpose',
+          model: 'sonnet',
+          activity: 'Java Gradle running: ./gradlew test',
+          since: t - 10 * MIN,
+          phase: 'tool',
+          phaseSince: t - 10 * MIN,
+          spent: { model: 10 * MIN, tool: 20 * MIN },
+        },
+      ],
+    }),
+  ]
+  const day = new Date(t)
+  const today = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, '0')}-${String(day.getDate()).padStart(2, '0')}`
+  const history = { [today]: { proj: { model: MIN, tool: MIN, agents: 8 * MIN, you: 0, idle: 0, costUsd: 1, agentModel: 30 * MIN, agentTool: 90 * MIN } } }
+  on('state.get', (_, e, next) =>
+    e.key === 'board'
+      ? { value: { value: { shape: 'board-3', value: cards }, version: 1 } }
+      : e.key === 'history'
+        ? { value: { value: { shape: 'history-1', value: history }, version: 1 } }
+        : next(e),
+  )
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop', props: { ...PANE.props, bodyColumns: 60 } })
+  const texts = (await ui.findAll({ type: 'Text', text: /🤖 work/ })).map(x => x.text.trim())
+  // the helper: 10m model, 20m + 10m running tool
+  expect(texts).toContain('🤖 work 40m · 🧠 25% ⚙️ 75%')
+  // the session: 20m model, 60m + 10m tool
+  expect(texts).toContain('🤖 work 1h30 · 🧠 22% ⚙️ 78%')
+  // today's history
+  expect(texts).toContain('🤖 work 2h00 · 🧠 25% ⚙️ 75%')
+  await ui.unmount()
 })
 
 test('a limit with too short a trail shows no pace', async ($, on) => {

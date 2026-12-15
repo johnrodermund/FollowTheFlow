@@ -4,6 +4,7 @@ A Claude Code add-on (a "mod") that shows what every running Claude session is d
 
 - **Status per session:** "Sent to Opus, LLM processing", "Java Gradle running: ./gradlew build", "Needs you: permission prompt", plus helper subagents as sub-rows.
 - **Time split:** how much time went to the LLM, to tools, to background agents, and to waiting on you, per session and overall. LLM and tools are the session's own turn; **agents** is time after its turn ended while background agents it started kept working (a Gradle build in a subagent, say), which before v0.6 was counted as LLM. Time the computer was asleep is left out.
+- **Agent work:** what the subagents themselves spent their time on, LLM or tools, per helper, per session and per day (v0.7 on). It is shown apart from the split: agents running side by side each count, so it can add up to more than the clock time.
 - **Waits:** how often each session stopped for you, the average wait, and how many of those were permission prompts (many of them means more could be allowlisted). Kept per day in History too.
 - **Plan usage:** the real 5-hour and weekly limit percentages from Claude itself, with the pace they are filling at and a warning when a limit would fill before it resets (the tray app shows the two percentages only).
 - **What's next:** the current and next step of each session's task list, including the desktop app's own plan list.

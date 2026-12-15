@@ -30,6 +30,35 @@ public static class Calc
         return new Bucket { Model = of("model"), Tool = of("tool"), Agents = of("agents"), You = of("you"), Idle = of("idle") };
     }
 
+    /// <summary>One helper's work up to now: its own time plus its running phase (none between turns).</summary>
+    public static AgentWork HelperWork(Helper h, long now)
+    {
+        var ms = Math.Max(0, now - (h.PhaseSince ?? h.Since));
+        var phase = h.Phase ?? "model";
+        return new AgentWork
+        {
+            Model = (h.Spent?.Model ?? 0) + (phase == "model" ? ms : 0),
+            Tool = (h.Spent?.Tool ?? 0) + (phase == "tool" ? ms : 0),
+        };
+    }
+
+    /// <summary>
+    /// A session's subagent work up to now: what finished phases added, plus
+    /// each running helper's open phase. Null from an add-on before 0.7.
+    /// </summary>
+    public static AgentWork? WorkOf(Card c, long now)
+    {
+        if (c.AgentWork is null && c.Helpers.All(h => h.Phase is null)) return null;
+        var w = new AgentWork { Model = c.AgentWork?.Model ?? 0, Tool = c.AgentWork?.Tool ?? 0 };
+        foreach (var h in c.Helpers)
+        {
+            var ms = Math.Max(0, now - (h.PhaseSince ?? h.Since));
+            if (h.Phase == "tool") w.Tool += ms;
+            else if (h.Phase is "model" or null) w.Model += ms;
+        }
+        return w;
+    }
+
     /// <summary>
     /// Whole percentages of active time (idle left out); null with no activity.
     /// Model and Tool are the main loop's own; Agents is time after its turn

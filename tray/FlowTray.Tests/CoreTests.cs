@@ -52,6 +52,28 @@ public class CoreTests
     }
 
     [Fact]
+    public void Agent_work_adds_finished_phases_and_each_helper_s_running_one()
+    {
+        var c = new Card
+        {
+            AgentWork = new AgentWork { Model = 20 * Min, Tool = 60 * Min },
+            Helpers =
+            [
+                new Helper { Phase = "tool", PhaseSince = Now - 10 * Min, Since = Now - 10 * Min, Spent = new AgentWork { Model = 10 * Min, Tool = 20 * Min } },
+                new Helper { Phase = "idle", PhaseSince = Now - 30 * Min, Since = Now - 30 * Min, Spent = new AgentWork { Model = 5 * Min } },
+            ],
+        };
+
+        var w = Calc.WorkOf(c, Now)!;
+
+        Assert.Equal(20 * Min, w.Model); // the idle helper adds nothing
+        Assert.Equal(70 * Min, w.Tool);
+        var h = Calc.HelperWork(c.Helpers[0], Now);
+        Assert.Equal((10 * Min, 30 * Min), (h.Model, h.Tool));
+        Assert.Null(Calc.WorkOf(new Card { Helpers = [new Helper()] }, Now)); // an add-on before 0.7
+    }
+
+    [Fact]
     public void Time_waiting_on_background_agents_is_its_own_share()
     {
         // a card from add-on 0.6: the turn ended 30 minutes ago, its helpers still run

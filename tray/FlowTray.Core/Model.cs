@@ -13,6 +13,14 @@ public sealed class Limit
     public string? ResetsAt { get; set; }
 }
 
+/// <summary>Subagent work in milliseconds: on the model, and on tools. Agents side by side each count.</summary>
+public sealed class AgentWork
+{
+    public double Model { get; set; }
+    public double Tool { get; set; }
+    public double All => Model + Tool;
+}
+
 public sealed class Helper
 {
     public string Id { get; set; } = "";
@@ -21,6 +29,11 @@ public sealed class Helper
     public string Model { get; set; } = "";
     public string Activity { get; set; } = "";
     public long Since { get; set; }
+    /// <summary>model, tool or idle (between its turns), and since when; add-on 0.7 on.</summary>
+    public string? Phase { get; set; }
+    public long? PhaseSince { get; set; }
+    /// <summary>Its own work so far, the running phase not yet added.</summary>
+    public AgentWork? Spent { get; set; }
 }
 
 public sealed class TaskItem
@@ -65,6 +78,8 @@ public sealed class Card
     public List<Limit> Limits { get; set; } = new();
     public long? MeasuredAt { get; set; }
     public List<Helper> Helpers { get; set; } = new();
+    /// <summary>Every subagent's work since the session started, the running phases not yet added (add-on 0.7 on).</summary>
+    public AgentWork? AgentWork { get; set; }
     public List<TaskItem> Tasks { get; set; } = new();
     public Waits? Waits { get; set; }
     public Dictionary<string, List<Sample>>? Burn { get; set; }
@@ -97,6 +112,9 @@ public sealed class Bucket
     public double CostUsd { get; set; }
     public double Waits { get; set; }
     public double Prompts { get; set; }
+    /// <summary>The subagents' own work that day (add-on 0.7 on), apart from the session's time.</summary>
+    public double AgentModel { get; set; }
+    public double AgentTool { get; set; }
 
     public double Active => Model + Tool + Agents + You;
 
@@ -110,6 +128,8 @@ public sealed class Bucket
         CostUsd += b.CostUsd;
         Waits += b.Waits;
         Prompts += b.Prompts;
+        AgentModel += b.AgentModel;
+        AgentTool += b.AgentTool;
     }
 }
 

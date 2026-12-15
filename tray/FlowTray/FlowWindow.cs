@@ -633,12 +633,16 @@ public sealed class FlowWindow : Window
             p.Children.Add(Txt($"{steps.Done} of {steps.Total} steps done", dim: true));
         }
         foreach (var h in c.Helpers)
+        {
             p.Children.Add(Txt($"↳ {h.Name} · {h.Model} · {OneLine(h.Activity)} · {Fmt.Mins(v.Now - h.Since)}", dim: true, trim: true));
+            if (h.Phase is not null) p.Children.Add(Txt($"   {WorkText(Calc.HelperWork(h, v.Now))}", dim: true, trim: true));
+        }
         var spent = Calc.Spent(c, v.Now);
         p.Children.Add(SplitBar(spent, height: 3, top: 3));
         var facts = new List<string> { SplitText(spent) };
         if (c.Waits is { Count: > 0 } w) facts.Add(WaitText(w.Count, spent.You, w.Kinds.GetValueOrDefault(Calc.Prompt)));
         p.Children.Add(Txt(string.Join(" · ", facts), dim: true, wrap: true));
+        if (Calc.WorkOf(c, v.Now) is { All: > 0 } work) p.Children.Add(Txt(WorkText(work), dim: true, wrap: true));
         var more = new List<string> { c.Model };
         if (Calc.RamOf(v.Snap.Ram, c) is double mb) more.Add(Fmt.Gb(mb));
         if (ContextText(c) is string context) more.Add(context);
@@ -667,7 +671,9 @@ public sealed class FlowWindow : Window
             }
             if (b.Active <= 0) col.Children.Add(new Rectangle { Height = 1, Fill = Ink.Track });
             // a transparent backing so the whole column answers the mouse
-            var cell = new Grid { Background = Brushes.Transparent, ToolTip = $"{days[i]:ddd d MMM} · {Fmt.Mins(b.Active)} active · {SplitText(b)}" };
+            var tip = $"{days[i]:ddd d MMM} · {Fmt.Mins(b.Active)} active · {SplitText(b)}";
+            if (BucketWork(b) is { All: > 0 } dayWork) tip += $"\n{WorkText(dayWork)}";
+            var cell = new Grid { Background = Brushes.Transparent, ToolTip = tip };
             cell.Children.Add(col);
             chart.Children.Add(cell);
         }
@@ -680,6 +686,7 @@ public sealed class FlowWindow : Window
             var right = sum.Active > 0 ? $"{Fmt.Mins(sum.Active)} · {SplitText(sum)}" : "nothing saved yet";
             panel.Children.Add(Row(name, right, top: 3));
             panel.Children.Add(SplitBar(sum, height: 3, top: 1));
+            if (BucketWork(sum) is { All: > 0 } work) panel.Children.Add(Txt(WorkText(work), dim: true));
             if (sum.Waits > 0) panel.Children.Add(Txt(WaitText(sum.Waits, sum.You, sum.Prompts), dim: true));
         }
 
@@ -769,6 +776,16 @@ public sealed class FlowWindow : Window
         var parts = new[] { ("LLM", s.Model), ("Tools", s.Tool), ("Agents", s.Agents), ("You", s.You) }
             .Where(x => x.Item2 > 0).Select(x => $"{x.Item1} {x.Item2}%");
         return string.Join(" · ", parts);
+    }
+
+    static AgentWork BucketWork(Bucket b) => new() { Model = b.AgentModel, Tool = b.AgentTool };
+
+    /// <summary>Subagent work, apart from the session's split: several agents at once each count.</summary>
+    static string WorkText(AgentWork w)
+    {
+        if (w.All <= 0) return "Agent work 0m";
+        int p(double ms) => (int)Math.Round(ms / w.All * 100);
+        return $"Agent work {Fmt.Mins(w.All)} · LLM {p(w.Model)}% · Tools {p(w.Tool)}%";
     }
 
     static string WaitText(double count, double youMs, double? prompts)

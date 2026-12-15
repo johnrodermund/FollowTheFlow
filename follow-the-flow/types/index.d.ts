@@ -8,6 +8,13 @@ export type Phase = 'model' | 'tool' | 'agents' | 'you' | 'idle'
 
 export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 
+/**
+ * What a session's subagents spent their time on, added up over all of them:
+ * waiting on the model, or running a tool. Agents running side by side each
+ * count, so this can exceed the wall-clock time.
+ */
+export type AgentWork = { model: number; tool: number }
+
 /** A subagent running inside a session. */
 export type Helper = {
   id: string
@@ -15,7 +22,13 @@ export type Helper = {
   type: string
   model: string
   activity: string
+  /** When `activity` last changed. */
   since: number
+  /** What it is doing now (`idle` between its turns), and since when; v0.7 on. */
+  phase?: 'model' | 'tool' | 'idle'
+  phaseSince?: number
+  /** Its own time so far, the running phase not yet added. */
+  spent?: AgentWork
 }
 
 /** One step of a session's task list. */
@@ -45,6 +58,9 @@ export type RamInfo = {
  */
 export type Bucket = Record<Exclude<Phase, 'agents'>, number> & {
   agents?: number
+  /** The subagents' own work that day (v0.7 on): on the model and on tools. */
+  agentModel?: number
+  agentTool?: number
   costUsd: number
   waits?: number
   prompts?: number
@@ -84,12 +100,14 @@ export type Card = {
   /** When `limits` were last reported by the API (not the heartbeat). */
   measuredAt?: number
   helpers: Helper[]
+  /** Every subagent's work since the session started, the running phases not yet added (v0.7 on). */
+  agentWork?: AgentWork
   /** Stops to wait on the user since the session started; the time is `spent.you`. */
   waits?: Waits
   /** Recent plan-limit readings by window kind, oldest first, for the pace estimate. */
   burn?: Record<string, Sample[]>
   /** What this session has already added to the daily history. */
-  committed?: { spent: Record<Phase, number>; costUsd: number; waits?: number; prompts?: number }
+  committed?: { spent: Record<Phase, number>; costUsd: number; waits?: number; prompts?: number; agentWork?: AgentWork }
 }
 
 declare module 'claude-code' {

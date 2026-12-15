@@ -3,7 +3,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Bucket, Card, Helper, History, Limit, Phase, RamInfo, Sample, Task } from '../types'
+import type { AgentWork, Bucket, Card, Helper, History, Limit, Phase, RamInfo, Sample, Task } from '../types'
 
 const PANE = 'follow-the-flow'
 const PREFIX = 's:'
@@ -72,6 +72,7 @@ async function commitHistory($: EngineInterface) {
   const cost = card.costUsd ?? 0
   const waits = card.waits?.count ?? 0
   const prompts = card.waits?.kinds[PROMPT] ?? 0
+  const work = agentWorkNow(card, t)
   const prev = card.committed ?? { spent: emptySpent(), costUsd: 0 }
   const delta: Required<Bucket> = {
     model: Math.max(0, spent.model - prev.spent.model),
@@ -82,8 +83,11 @@ async function commitHistory($: EngineInterface) {
     costUsd: Math.max(0, cost - prev.costUsd),
     waits: Math.max(0, waits - (prev.waits ?? 0)),
     prompts: Math.max(0, prompts - (prev.prompts ?? 0)),
+    agentModel: Math.max(0, work.model - (prev.agentWork?.model ?? 0)),
+    agentTool: Math.max(0, work.tool - (prev.agentWork?.tool ?? 0)),
   }
-  if (delta.model + delta.tool + delta.agents + delta.you + delta.idle + delta.waits === 0 && delta.costUsd === 0) return
+  const moved = delta.model + delta.tool + delta.agents + delta.you + delta.idle + delta.agentModel + delta.agentTool
+  if (moved + delta.waits === 0 && delta.costUsd === 0) return
   const key = HISTORY_PREFIX + dayKey()
   const project = card.project
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -99,11 +103,13 @@ async function commitHistory($: EngineInterface) {
       costUsd: b.costUsd + delta.costUsd,
       waits: (b.waits ?? 0) + delta.waits,
       prompts: (b.prompts ?? 0) + delta.prompts,
+      agentModel: (b.agentModel ?? 0) + delta.agentModel,
+      agentTool: (b.agentTool ?? 0) + delta.agentTool,
     }
     const res = await $.store.set(key, day, { ifVersion: held.version })
     if (res.isSet) {
       if (card) {
-        card.committed = { spent, costUsd: cost, waits, prompts }
+        card.committed = { spent, costUsd: cost, waits, prompts, agentWork: work }
         dirty = true
       }
       return
@@ -133,7 +139,7 @@ async function readHistory($: EngineInterface) {
 
 /** Sums buckets across days and projects; also totals per project. */
 function sumHistory(h: History, days: string[]) {
-  const total: Required<Bucket> = { model: 0, tool: 0, agents: 0, you: 0, idle: 0, costUsd: 0, waits: 0, prompts: 0 }
+  const total: Required<Bucket> = { model: 0, tool: 0, agents: 0, you: 0, idle: 0, costUsd: 0, waits: 0, prompts: 0, agentModel: 0, agentTool: 0 }
   const byProject: Record<string, number> = {}
   for (const d of days) {
     for (const [project, b] of Object.entries(h[d] ?? {})) {
@@ -145,6 +151,8 @@ function sumHistory(h: History, days: string[]) {
       total.costUsd += b.costUsd
       total.waits += b.waits ?? 0
       total.prompts += b.prompts ?? 0
+      total.agentModel += b.agentModel ?? 0
+      total.agentTool += b.agentTool ?? 0
       byProject[project] = (byProject[project] ?? 0) + b.model + b.tool + (b.agents ?? 0) + b.you
     }
   }
@@ -235,7 +243,10 @@ function skipGap() {
   lastTick = t
   if (!card || gap < GAP_MS) return
   card.since = Math.min(t, card.since + gap)
-  for (const h of card.helpers) h.since = Math.min(t, h.since + gap)
+  for (const h of card.helpers) {
+    h.since = Math.min(t, h.since + gap)
+    if (h.phaseSince !== undefined) h.phaseSince = Math.min(t, h.phaseSince + gap)
+  }
   dirty = true
 }
 
@@ -257,9 +268,50 @@ function applyPhase(phase: Phase, activity: string, waitingFor?: string) {
   dirty = true
 }
 
-function setHelper(id: string, activity: string) {
+/** A helper's open phase as milliseconds so far: none while it is between turns. */
+function openHelperTime(h: Helper, t: number): AgentWork {
+  const phase = h.phase ?? 'model'
+  const ms = Math.max(0, t - (h.phaseSince ?? h.since))
+  return { model: phase === 'model' ? ms : 0, tool: phase === 'tool' ? ms : 0 }
+}
+
+/** A session's subagent work up to `t`: closed phases plus each helper's open one. */
+function agentWorkNow(c: Card, t: number): AgentWork {
+  const w = { model: c.agentWork?.model ?? 0, tool: c.agentWork?.tool ?? 0 }
+  for (const h of c.helpers) {
+    const open = openHelperTime(h, t)
+    w.model += open.model
+    w.tool += open.tool
+  }
+  return w
+}
+
+/** One helper's own work up to `t`. */
+function helperWorkNow(h: Helper, t: number): AgentWork {
+  const open = openHelperTime(h, t)
+  return { model: (h.spent?.model ?? 0) + open.model, tool: (h.spent?.tool ?? 0) + open.tool }
+}
+
+/** Ends a helper's open phase into its own time and the session's, and starts `phase`. */
+function helperPhase(h: Helper, phase: NonNullable<Helper['phase']>) {
+  if (!card) return
+  const t = Date.now()
+  const open = openHelperTime(h, t)
+  h.spent = { model: (h.spent?.model ?? 0) + open.model, tool: (h.spent?.tool ?? 0) + open.tool }
+  const w = (card.agentWork ??= { model: 0, tool: 0 })
+  w.model += open.model
+  w.tool += open.tool
+  h.phase = phase
+  h.phaseSince = t
+  dirty = true
+}
+
+function setHelper(id: string, activity: string, phase: NonNullable<Helper['phase']>) {
   const h = card?.helpers.find(x => x.id === id)
-  if (h && h.activity !== activity) {
+  if (!h) return
+  skipGap()
+  if (h.phase !== phase) helperPhase(h, phase)
+  if (h.activity !== activity) {
     h.activity = activity
     h.since = Date.now()
     dirty = true
@@ -567,7 +619,7 @@ export const register: Register = on => {
   on('turn.start', async ($, e, next) => {
     await ensureCard($)
     if (e.agentId !== undefined) {
-      setHelper(e.agentId, 'Thinking')
+      setHelper(e.agentId, 'Thinking', 'model')
     } else if (card) {
       card.model = await $.session.model()
       const project = await projectName($)
@@ -583,7 +635,9 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined && card) {
+    if (e.agentId !== undefined) {
+      setHelper(e.agentId, 'Between turns', 'idle')
+    } else if (card) {
       // The main loop's turn is over. A session still busy now waits on its
       // background agents; session.state idle settles it once they are done.
       turnOpen = false
@@ -600,9 +654,9 @@ export const register: Register = on => {
     await ensureCard($)
     const what = describeTool(e)
     if (e.agentId !== undefined) {
-      setHelper(e.agentId, what)
+      setHelper(e.agentId, what, 'tool')
       const ran = await next(e)
-      setHelper(e.agentId, 'Thinking')
+      setHelper(e.agentId, 'Thinking', 'model')
       return ran
     }
     inFlight++
@@ -670,6 +724,9 @@ export const register: Register = on => {
         model: res.model,
         activity: 'Starting',
         since: Date.now(),
+        phase: 'model',
+        phaseSince: Date.now(),
+        spent: { model: 0, tool: 0 },
       }
       card.helpers = [...card.helpers.filter(x => x.id !== h.id), h]
       if (card.phase === 'agents') card.activity = helpersText()
@@ -680,6 +737,9 @@ export const register: Register = on => {
 
   on('agent.report', async ($, e, next) => {
     if (card) {
+      // its last phase goes into the session's agent work before its row goes
+      const h = card.helpers.find(x => x.id === e.agentId)
+      if (h) helperPhase(h, 'idle')
       card.helpers = card.helpers.filter(x => x.id !== e.agentId)
       if (card.phase === 'agents') card.activity = helpersText()
       dirty = true
@@ -756,6 +816,19 @@ export const register: Register = on => {
     // Laid out for a narrow, tall column: short stacked lines, long text clipped.
     const width = Math.max(20, e.props.bodyColumns || 40)
     const clip = (s: string, room = width) => (s.length > room ? `${s.slice(0, Math.max(1, room - 1))}…` : s)
+    // The subagents' own work, apart: several at once each count, so it is not a share of the session's time.
+    const hasWork = (w: AgentWork) => w.model + w.tool > 0
+    const workLine = (w: AgentWork) => {
+      const all = w.model + w.tool
+      if (all === 0) return '🤖 work 0m'
+      const p = (ms: number) => Math.round((ms / all) * 100)
+      return `🤖 work ${mins(all)} · 🧠 ${p(w.model)}% ⚙️ ${p(w.tool)}%`
+    }
+    const totalWork = cards.reduce<AgentWork>((s, c) => {
+      const w = agentWorkNow(c, t)
+      return { model: s.model + w.model, tool: s.tool + w.tool }
+    }, { model: 0, tool: 0 })
+
     // Active time split: the main loop's model and tools, its background agents, you.
     const split = (b: { model: number; tool: number; agents?: number; you: number }) => {
       const ag = b.agents ?? 0
@@ -775,6 +848,8 @@ export const register: Register = on => {
         `${name} · ${mins(act)} · ~$${b.costUsd.toFixed(2)}`,
         `   ${act > 0 ? split(b) : 'nothing saved yet'}`,
       ]
+      const work = { model: b.agentModel, tool: b.agentTool }
+      if (hasWork(work)) rows.push(`   ${workLine(work)}`)
       if (b.waits > 0) rows.push(`   ${waitLine(b.waits, b.you)}`, `   ${b.prompts} permission prompt${b.prompts === 1 ? '' : 's'}`)
       return rows
     }
@@ -844,9 +919,11 @@ export const register: Register = on => {
                 <Box flexDirection="column">
                   <Text>{clip(`   ↳ ${hp.name}`)}</Text>
                   <Text dimColor>{clip(`     ${hp.model} · ${hp.activity} · ${mins(t - hp.since)}`)}</Text>
+                  <Text dimColor>{clip(`     ${workLine(helperWorkNow(hp, t))}`)}</Text>
                 </Box>
               ))}
               <Text dimColor>{clip(`   ${split(spent)}`)}</Text>
+              {hasWork(agentWorkNow(c, t)) && <Text dimColor>{clip(`   ${workLine(agentWorkNow(c, t))}`)}</Text>}
               {waits && waits.count > 0 && (
                 <Text dimColor>
                   {clip(`   ${waitLine(waits.count, spent.you)}${prompts > 0 ? ` · ${prompts} prompt${prompts === 1 ? '' : 's'}` : ''}`)}
@@ -861,6 +938,7 @@ export const register: Register = on => {
         <Text bold>Now, all sessions</Text>
         <Text>{clip(`   ${split(total)}`)}</Text>
         <Text dimColor>{`   🧠 ${mins(total.model)}  ⚙️ ${mins(total.tool)}  🤖 ${mins(total.agents)}`}</Text>
+        {hasWork(totalWork) && <Text dimColor>{clip(`   ${workLine(totalWork)}`)}</Text>}
         <Text dimColor>{`   🙋 ${mins(total.you)}  💤 ${mins(total.idle)}`}</Text>
         {waitCount > 0 && <Text dimColor>{`   ${waitLine(waitCount, total.you)}`}</Text>}
         <Text> </Text>
