@@ -17,6 +17,16 @@ static class Ink
     public static readonly Brush Model = Hex("#4C8DF6");
     public static readonly Brush Tool = Hex("#2BB3A3");
     public static readonly Brush Agents = Hex("#C26DBC");
+    // the agents' own work in two shades of their colour: light for the model, dark for tools
+    public static readonly Brush AgentModel = Hex("#DD9BD8");
+    public static readonly Brush AgentTool = Hex("#94418F");
+
+    public static Brush OfShare(string kind) => kind switch
+    {
+        "agentModel" => AgentModel,
+        "agentTool" => AgentTool,
+        _ => Of(kind),
+    };
     public static readonly Brush You = Hex("#F29D38");
     public static readonly Brush Idle = Hex("#8A8F98");
     public static readonly Brush Bad = Hex("#E5534B");
@@ -510,23 +520,16 @@ public sealed class FlowWindow : Window
         head.RowDefinitions.Add(new RowDefinition());
         head.RowDefinitions.Add(new RowDefinition());
 
-        var line = new DockPanel();
-        var split = Calc.Split(g.Spent);
-        var figures = new StackPanel { Orientation = Orientation.Horizontal };
-        if (split is { } s)
-        {
-            // a share at 0% is left out, to leave the project's name room
-            foreach (var (label, pct, brush) in new[] { ("LLM", s.Model, Ink.Model), ("Tools", s.Tool, Ink.Tool), ("Agents", s.Agents, Ink.Agents), ("You", s.You, Ink.You) })
-            {
-                if (pct > 0) figures.Children.Add(Pct(label, pct, brush));
-            }
-        }
-        DockPanel.SetDock(figures, Dock.Right);
-        line.Children.Add(figures);
-        var name = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
+        // the name, then its shares (0% left out); the shares go under the name when they don't fit beside it
+        var line = new WrapPanel();
+        var name = new TextBlock { Margin = new Thickness(0, 0, 4, 0) };
         name.Inlines.Add(new System.Windows.Documents.Run(g.Project) { FontWeight = FontWeights.SemiBold });
         name.Inlines.Add(new System.Windows.Documents.Run($"  {g.Cards.Count}") { Foreground = Ink.Idle });
         line.Children.Add(name);
+        var figures = new WrapPanel { Margin = new Thickness(-8, 0, 0, 0) };
+        foreach (var s in Calc.Shares(g.Spent) ?? [])
+            figures.Children.Add(Pct(Calc.ShareName(s.Kind), s.Pct, Ink.OfShare(s.Kind)));
+        line.Children.Add(figures);
         head.Children.Add(line);
         var bar = SplitBar(g.Spent, height: 3, top: 2);
         Grid.SetRow(bar, 1);
@@ -665,7 +668,7 @@ public sealed class FlowWindow : Window
         {
             var b = sums[i];
             var col = new StackPanel { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(1, 0, 1, 0) };
-            foreach (var (ms, brush) in new[] { (b.You, Ink.You), (b.Agents, Ink.Agents), (b.Tool, Ink.Tool), (b.Model, Ink.Model) })
+            foreach (var (ms, brush) in (Calc.Shares(b) ?? []).AsEnumerable().Reverse().Select(s => (s.Ms, Ink.OfShare(s.Kind))))
             {
                 if (ms > 0) col.Children.Add(new Rectangle { Height = Math.Max(1, ms / max * chartHeight), Fill = brush });
             }
@@ -683,8 +686,8 @@ public sealed class FlowWindow : Window
         foreach (var (name, span) in new[] { ("Today", 1), ("7 days", 7), ("30 days", 30) })
         {
             var (sum, _) = Calc.SumHistory(history, v.Today, span);
-            var right = sum.Active > 0 ? $"{Fmt.Mins(sum.Active)} · {SplitText(sum)}" : "nothing saved yet";
-            panel.Children.Add(Row(name, right, top: 3));
+            panel.Children.Add(Row(name, sum.Active > 0 ? Fmt.Mins(sum.Active) : "nothing saved yet", top: 3));
+            if (sum.Active > 0) panel.Children.Add(Txt(SplitText(sum), dim: true, wrap: true));
             panel.Children.Add(SplitBar(sum, height: 3, top: 1));
             if (BucketWork(sum) is { All: > 0 } work) panel.Children.Add(Txt(WorkText(work), dim: true));
             if (sum.Waits > 0) panel.Children.Add(Txt(WaitText(sum.Waits, sum.You, sum.Prompts), dim: true));
@@ -771,11 +774,8 @@ public sealed class FlowWindow : Window
 
     static string SplitText(Bucket b)
     {
-        if (Calc.Split(b) is not { } s) return "No activity yet";
         // a share at 0% is left out, so the line fits
-        var parts = new[] { ("LLM", s.Model), ("Tools", s.Tool), ("Agents", s.Agents), ("You", s.You) }
-            .Where(x => x.Item2 > 0).Select(x => $"{x.Item1} {x.Item2}%");
-        return string.Join(" · ", parts);
+        return Calc.Shares(b) is { } shares ? string.Join(" · ", shares.Select(s => $"{Calc.ShareName(s.Kind)} {s.Pct}%")) : "No activity yet";
     }
 
     static AgentWork BucketWork(Bucket b) => new() { Model = b.AgentModel, Tool = b.AgentTool };
@@ -794,8 +794,11 @@ public sealed class FlowWindow : Window
         return prompts > 0 ? $"{text} · {Fmt.Plural(prompts.Value, "permission prompt")}" : text;
     }
 
-    static FrameworkElement SplitBar(Bucket b, double height = 4, double top = 0) =>
-        Bar([b.Model, b.Tool, b.Agents, b.You], [Ink.Model, Ink.Tool, Ink.Agents, Ink.You], height, top);
+    static FrameworkElement SplitBar(Bucket b, double height = 4, double top = 0)
+    {
+        var shares = Calc.Shares(b) ?? [];
+        return Bar([.. shares.Select(s => s.Ms)], [.. shares.Select(s => Ink.OfShare(s.Kind))], height, top);
+    }
 
     /// <summary>A flat bar divided in proportion to the values; an empty track when all are zero.</summary>
     static FrameworkElement Bar(double[] values, Brush[] brushes, double height, double top = 0, double bottom = 0)

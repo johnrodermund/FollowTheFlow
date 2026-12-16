@@ -235,7 +235,7 @@ test('the pane shows waits and the pace of a limit that fills before it resets',
   const text = async (re: RegExp) => (await ui.find({ type: 'Text', text: re }))?.text.trim()
 
   expect(await text(/prompts/)).toBe('🙋 3 waits · avg 2m · 2 prompts')
-  expect(await text(/🤖 \d+%/)).toBe('🧠 50%  ⚙️ 20%  🤖 0%  🙋 30%')
+  expect(await text(/🙋 \d+%$/)).toBe('🧠 50%  ⚙️ 20%  🙋 30%')
   expect(await text(/%\/h/)).toBe('pace +30%/h')
   expect(await text(/before reset/)).toMatch(/^⚠️ full ~\d\d:\d\d, before reset$/)
   expect(await text(/%\/day/)).toBe('pace +24%/day')
@@ -287,6 +287,11 @@ test('the pane shows the agents\' own work apart: per helper, per session and in
   expect(texts).toContain('🤖 work 1h30 · 🧠 22% ⚙️ 78%')
   // today's history
   expect(texts).toContain('🤖 work 2h00 · 🧠 25% ⚙️ 75%')
+  // the time waiting on agents divided as their work was: 8 of 10 minutes, 1 to 3
+  const splits = (await ui.findAll({ type: 'Text', text: /🤖🧠/ })).map(x => x.text.trim())
+  expect(splits).toContain('🧠 10%  ⚙️ 10%  🤖🧠 20%  🤖⚙️ 60%')
+  // the session, all of whose time went to waiting on agents
+  expect(splits).toContain('🤖🧠 22%  🤖⚙️ 78%')
   await ui.unmount()
 })
 

@@ -830,12 +830,29 @@ export const register: Register = on => {
     }, { model: 0, tool: 0 })
 
     // Active time split: the main loop's model and tools, its background agents, you.
-    const split = (b: { model: number; tool: number; agents?: number; you: number }) => {
+    // Time waiting on agents is divided as their own work was (🤖🧠 model, 🤖⚙️ tools);
+    // with no agent work recorded (before v0.7) it stays one 🤖 share. 0% shares are left out.
+    const split = (b: { model: number; tool: number; agents?: number; you: number }, work?: AgentWork) => {
       const ag = b.agents ?? 0
       const act = b.model + b.tool + ag + b.you
       if (act === 0) return 'No activity yet'
-      const p = (ms: number) => Math.round((ms / act) * 100)
-      return `🧠 ${p(b.model)}%  ⚙️ ${p(b.tool)}%  🤖 ${p(ag)}%  🙋 ${p(b.you)}%`
+      const all = (work?.model ?? 0) + (work?.tool ?? 0)
+      const parts: [string, number][] = [
+        ['🧠', b.model],
+        ['⚙️', b.tool],
+        ...(all > 0 && work
+          ? ([
+              ['🤖🧠', (ag * work.model) / all],
+              ['🤖⚙️', (ag * work.tool) / all],
+            ] as [string, number][])
+          : ([['🤖', ag]] as [string, number][])),
+        ['🙋', b.you],
+      ]
+      return parts
+        .map(([icon, ms]) => [icon, Math.round((ms / act) * 100)] as const)
+        .filter(([, pct]) => pct > 0)
+        .map(([icon, pct]) => `${icon} ${pct}%`)
+        .join('  ')
     }
 
     const hist = await read($, history)
@@ -846,7 +863,7 @@ export const register: Register = on => {
       const act = b.model + b.tool + b.agents + b.you
       const rows = [
         `${name} · ${mins(act)} · ~$${b.costUsd.toFixed(2)}`,
-        `   ${act > 0 ? split(b) : 'nothing saved yet'}`,
+        `   ${act > 0 ? split(b, { model: b.agentModel, tool: b.agentTool }) : 'nothing saved yet'}`,
       ]
       const work = { model: b.agentModel, tool: b.agentTool }
       if (hasWork(work)) rows.push(`   ${workLine(work)}`)
@@ -863,7 +880,7 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column">
           <Text bold>{clip(headline)}</Text>
-          <Text>{clip(split(total))}</Text>
+          <Text>{clip(split(total, totalWork))}</Text>
           <Text dimColor>{clip(usageShort)}</Text>
           {filling?.p?.fullAt !== undefined && (
             <Text>{clip(`⚠️ ${label(filling.l.kind)} full ~${resetLabel(filling.p.fullAt)}`)}</Text>
@@ -922,7 +939,7 @@ export const register: Register = on => {
                   <Text dimColor>{clip(`     ${workLine(helperWorkNow(hp, t))}`)}</Text>
                 </Box>
               ))}
-              <Text dimColor>{clip(`   ${split(spent)}`)}</Text>
+              <Text dimColor>{clip(`   ${split(spent, agentWorkNow(c, t))}`)}</Text>
               {hasWork(agentWorkNow(c, t)) && <Text dimColor>{clip(`   ${workLine(agentWorkNow(c, t))}`)}</Text>}
               {waits && waits.count > 0 && (
                 <Text dimColor>
@@ -936,7 +953,7 @@ export const register: Register = on => {
         })}
 
         <Text bold>Now, all sessions</Text>
-        <Text>{clip(`   ${split(total)}`)}</Text>
+        <Text>{clip(`   ${split(total, totalWork)}`)}</Text>
         <Text dimColor>{`   🧠 ${mins(total.model)}  ⚙️ ${mins(total.tool)}  🤖 ${mins(total.agents)}`}</Text>
         {hasWork(totalWork) && <Text dimColor>{clip(`   ${workLine(totalWork)}`)}</Text>}
         <Text dimColor>{`   🙋 ${mins(total.you)}  💤 ${mins(total.idle)}`}</Text>

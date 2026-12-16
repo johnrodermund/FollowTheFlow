@@ -8,6 +8,9 @@ public sealed record Pace(double PerHour, long? FullAt, double? AtReset);
 /// <summary>One project's live sessions and their time summed.</summary>
 public sealed record ProjectGroup(string Project, List<Card> Cards, Bucket Spent);
 
+/// <summary>One share of a session's active time: its kind (model, tool, agentModel, agentTool, agents, you), milliseconds and whole percent.</summary>
+public sealed record Share(string Kind, double Ms, int Pct);
+
 /// <summary>Steps done, all steps, and the index of the one in progress.</summary>
 public sealed record Steps(int Done, int Total, int? Current);
 
@@ -27,8 +30,42 @@ public static class Calc
     {
         double of(string phase) =>
             c.Spent.GetValueOrDefault(phase) + (c.Phase == phase ? Math.Max(0, now - c.Since) : 0);
-        return new Bucket { Model = of("model"), Tool = of("tool"), Agents = of("agents"), You = of("you"), Idle = of("idle") };
+        var work = WorkOf(c, now);
+        return new Bucket
+        {
+            Model = of("model"), Tool = of("tool"), Agents = of("agents"), You = of("you"), Idle = of("idle"),
+            AgentModel = work?.Model ?? 0, AgentTool = work?.Tool ?? 0,
+        };
     }
+
+    /// <summary>
+    /// Active time in shares, in display order, those under half a percent left
+    /// out; null with no activity. The time spent waiting on background agents
+    /// is divided as their own work was, between the model and tools; where no
+    /// agent work was recorded (before add-on 0.7) it stays one "agents" share.
+    /// </summary>
+    public static List<Share>? Shares(Bucket b)
+    {
+        var act = b.Active;
+        if (act <= 0) return null;
+        var work = b.AgentModel + b.AgentTool;
+        var parts = new List<(string, double)> { ("model", b.Model), ("tool", b.Tool) };
+        if (work > 0) parts.AddRange([("agentModel", b.Agents * b.AgentModel / work), ("agentTool", b.Agents * b.AgentTool / work)]);
+        else parts.Add(("agents", b.Agents));
+        parts.Add(("you", b.You));
+        return parts.Select(x => new Share(x.Item1, x.Item2, (int)Math.Round(x.Item2 / act * 100))).Where(x => x.Pct > 0).ToList();
+    }
+
+    public static string ShareName(string kind) => kind switch
+    {
+        "model" => "LLM",
+        "tool" => "Tools",
+        "agentModel" => "Agent LLM",
+        "agentTool" => "Agent tools",
+        "agents" => "Agents",
+        "you" => "You",
+        _ => kind,
+    };
 
     /// <summary>One helper's work up to now: its own time plus its running phase (none between turns).</summary>
     public static AgentWork HelperWork(Helper h, long now)

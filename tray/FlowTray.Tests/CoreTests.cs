@@ -85,6 +85,22 @@ public class CoreTests
         Assert.Equal(100 * Min, spent.Active);
         Assert.Equal((6, 4, 90, 0), Calc.Split(spent));
         Assert.Equal(Light.Working, Calc.LightOf([c], hasWarning: false));
+        // no agent work recorded (before add-on 0.7): one Agents share
+        Assert.Equal([("model", 6), ("tool", 4), ("agents", 90)], Calc.Shares(spent)!.Select(s => (s.Kind, s.Pct)));
+    }
+
+    [Fact]
+    public void The_agents_share_is_divided_as_the_agents_own_work_was()
+    {
+        // 90 minutes waiting on agents whose work was 1 part model to 2 parts tools
+        var b = new Bucket { Model = 6 * Min, Tool = 4 * Min, Agents = 90 * Min, AgentModel = 40 * Min, AgentTool = 80 * Min };
+
+        Assert.Equal([("model", 6), ("tool", 4), ("agentModel", 30), ("agentTool", 60)], Calc.Shares(b)!.Select(s => (s.Kind, s.Pct)));
+        Assert.Null(Calc.Shares(new Bucket()));
+
+        // a live card: its agent work comes from its helpers
+        var c = new Card { Phase = "idle", Spent = new() { ["agents"] = 30 * Min }, AgentWork = new AgentWork { Model = 10 * Min, Tool = 30 * Min } };
+        Assert.Equal([("agentModel", 25), ("agentTool", 75)], Calc.Shares(Calc.Spent(c, Now))!.Select(s => (s.Kind, s.Pct)));
     }
 
     [Fact]
