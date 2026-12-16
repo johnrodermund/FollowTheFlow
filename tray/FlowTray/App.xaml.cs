@@ -17,6 +17,7 @@ namespace FlowTray;
 /// FlowTray.exe                      the tray app
 ///   --store &lt;file&gt;                   read this store file instead of the live one
 ///   --snapshot &lt;png&gt;                 draw the window once into a picture and exit
+///   --open                           (with --snapshot) every session row opened
 /// </summary>
 public partial class App : Application
 {
@@ -43,7 +44,6 @@ public partial class App : Application
     string _iconKey = "";
     IntPtr _iconHandle;
     bool _wasRamLow;
-    readonly HashSet<string> _fillWarned = new();
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -53,9 +53,11 @@ public partial class App : Application
 
         if (snapshotTo is not null)
         {
-            _settings = Settings.Load(isSaved: false);
+            _settings = Settings.Fresh(); // not the person's own layout
             _window = new FlowWindow(_settings);
             _window.Unbound();
+            _window.OpenAll = e.Args.Contains("--open");
+            MemScan.ScanNow(); // the picture is taken before a background scan would end
             _window.Render(Read());
             _window.Show();
             _window.Render(Read()); // a second pass, as every later refresh is
@@ -92,8 +94,13 @@ public partial class App : Application
             Autostart.Set(!Autostart.IsOn);
             startItem.Checked = Autostart.IsOn;
         };
+        var size = new WF.ToolStripMenuItem("Text size");
+        size.DropDownItems.Add("Larger  (Ctrl +)", null, (_, _) => _window.Zoom(_settings.Zoom + 0.1));
+        size.DropDownItems.Add("Smaller  (Ctrl -)", null, (_, _) => _window.Zoom(_settings.Zoom - 0.1));
+        size.DropDownItems.Add("Default  (Ctrl 0)", null, (_, _) => _window.Zoom(FlowWindow.DefaultZoom));
         var menu = new WF.ContextMenuStrip();
         menu.Items.Add("Open", null, (_, _) => _window.ShowNow());
+        menu.Items.Add(size);
         menu.Items.Add(_pinItem);
         menu.Items.Add(startItem);
         menu.Items.Add(new WF.ToolStripSeparator());
@@ -155,7 +162,8 @@ public partial class App : Application
         var fresh = _path is null ? null : StoreReader.ReadFile(_path, now);
         if (fresh is not null) _last = fresh;
         else _last?.Cards.RemoveAll(c => now - c.UpdatedAt > StoreReader.StaleMs);
-        return View.Build(_last, _trail, now, DateTime.Now);
+        MemScan.Kick(now);
+        return View.Build(_last, _trail, now, DateTime.Now, MemScan.Latest);
     }
 
     void Tick()
@@ -199,14 +207,6 @@ public partial class App : Application
         var isRamLow = v.Advice is not null;
         if (isRamLow && !_wasRamLow) _tray.ShowBalloonTip(8000, "Claude Flow", v.Advice!, WF.ToolTipIcon.Warning);
         _wasRamLow = isRamLow;
-        var filling = v.Filling.Select(f => f.Limit.Kind).ToHashSet();
-        foreach (var f in v.Filling.Where(f => _fillWarned.Add(f.Limit.Kind)))
-        {
-            _tray.ShowBalloonTip(8000, "Claude Flow",
-                $"{Fmt.LimitName(f.Limit.Kind)} limit: at this pace full ~{Fmt.Clock(f.Pace!.FullAt!.Value, v.Today)}, before it resets.",
-                WF.ToolTipIcon.Warning);
-        }
-        _fillWarned.IntersectWith(filling);
     }
 
     /// <summary>A coloured disc: grey idle, blue working, orange with how many need you, red "!" on a warning.</summary>

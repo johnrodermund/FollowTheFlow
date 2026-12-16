@@ -13,6 +13,14 @@ public sealed class Limit
     public string? ResetsAt { get; set; }
 }
 
+/// <summary>Subagent work in milliseconds: on the model, and on tools. Agents side by side each count.</summary>
+public sealed class AgentWork
+{
+    public double Model { get; set; }
+    public double Tool { get; set; }
+    public double All => Model + Tool;
+}
+
 public sealed class Helper
 {
     public string Id { get; set; } = "";
@@ -21,6 +29,11 @@ public sealed class Helper
     public string Model { get; set; } = "";
     public string Activity { get; set; } = "";
     public long Since { get; set; }
+    /// <summary>model, tool or idle (between its turns), and since when; add-on 0.7 on.</summary>
+    public string? Phase { get; set; }
+    public long? PhaseSince { get; set; }
+    /// <summary>Its own work so far, the running phase not yet added.</summary>
+    public AgentWork? Spent { get; set; }
 }
 
 public sealed class TaskItem
@@ -50,7 +63,7 @@ public sealed class Card
     public string? Pid { get; set; }
     public string Project { get; set; } = "";
     public string Model { get; set; } = "";
-    /// <summary>model, tool, you or idle.</summary>
+    /// <summary>model, tool, agents (turn over, background agents running), you or idle.</summary>
     public string Phase { get; set; } = "idle";
     public string Activity { get; set; } = "";
     public string? WaitingFor { get; set; }
@@ -59,9 +72,14 @@ public sealed class Card
     public Dictionary<string, double> Spent { get; set; } = new();
     public double? CostUsd { get; set; }
     public double? ContextPercent { get; set; }
+    /// <summary>Tokens the last response was answered over, and the model's window (add-on 0.5.3 on).</summary>
+    public double? ContextTokens { get; set; }
+    public double? ContextWindow { get; set; }
     public List<Limit> Limits { get; set; } = new();
     public long? MeasuredAt { get; set; }
     public List<Helper> Helpers { get; set; } = new();
+    /// <summary>Every subagent's work since the session started, the running phases not yet added (add-on 0.7 on).</summary>
+    public AgentWork? AgentWork { get; set; }
     public List<TaskItem> Tasks { get; set; } = new();
     public Waits? Waits { get; set; }
     public Dictionary<string, List<Sample>>? Burn { get; set; }
@@ -87,23 +105,31 @@ public sealed class Bucket
 {
     public double Model { get; set; }
     public double Tool { get; set; }
+    /// <summary>The main turn over, its background agents still running (add-on 0.6 on; 0 before).</summary>
+    public double Agents { get; set; }
     public double You { get; set; }
     public double Idle { get; set; }
     public double CostUsd { get; set; }
     public double Waits { get; set; }
     public double Prompts { get; set; }
+    /// <summary>The subagents' own work that day (add-on 0.7 on), apart from the session's time.</summary>
+    public double AgentModel { get; set; }
+    public double AgentTool { get; set; }
 
-    public double Active => Model + Tool + You;
+    public double Active => Model + Tool + Agents + You;
 
     public void Add(Bucket b)
     {
         Model += b.Model;
         Tool += b.Tool;
+        Agents += b.Agents;
         You += b.You;
         Idle += b.Idle;
         CostUsd += b.CostUsd;
         Waits += b.Waits;
         Prompts += b.Prompts;
+        AgentModel += b.AgentModel;
+        AgentTool += b.AgentTool;
     }
 }
 

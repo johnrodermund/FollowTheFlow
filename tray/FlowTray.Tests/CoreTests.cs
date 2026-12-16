@@ -47,8 +47,60 @@ public class CoreTests
         var spent = Calc.Spent(c, Now);
 
         Assert.Equal(5 * Min, spent.Tool);
-        Assert.Equal((55, 45, 0), Calc.Split(spent.Model, spent.Tool, spent.You));
-        Assert.Null(Calc.Split(0, 0, 0));
+        Assert.Equal((55, 45, 0, 0), Calc.Split(spent));
+        Assert.Null(Calc.Split(new Bucket()));
+    }
+
+    [Fact]
+    public void Agent_work_adds_finished_phases_and_each_helper_s_running_one()
+    {
+        var c = new Card
+        {
+            AgentWork = new AgentWork { Model = 20 * Min, Tool = 60 * Min },
+            Helpers =
+            [
+                new Helper { Phase = "tool", PhaseSince = Now - 10 * Min, Since = Now - 10 * Min, Spent = new AgentWork { Model = 10 * Min, Tool = 20 * Min } },
+                new Helper { Phase = "idle", PhaseSince = Now - 30 * Min, Since = Now - 30 * Min, Spent = new AgentWork { Model = 5 * Min } },
+            ],
+        };
+
+        var w = Calc.WorkOf(c, Now)!;
+
+        Assert.Equal(20 * Min, w.Model); // the idle helper adds nothing
+        Assert.Equal(70 * Min, w.Tool);
+        var h = Calc.HelperWork(c.Helpers[0], Now);
+        Assert.Equal((10 * Min, 30 * Min), (h.Model, h.Tool));
+        Assert.Null(Calc.WorkOf(new Card { Helpers = [new Helper()] }, Now)); // an add-on before 0.7
+    }
+
+    [Fact]
+    public void Time_waiting_on_background_agents_is_its_own_share()
+    {
+        // a card from add-on 0.6: the turn ended 30 minutes ago, its helpers still run
+        var c = new Card { Phase = "agents", Since = Now - 30 * Min, Spent = new() { ["model"] = 6 * Min, ["tool"] = 4 * Min, ["agents"] = 60 * Min } };
+
+        var spent = Calc.Spent(c, Now);
+
+        Assert.Equal(90 * Min, spent.Agents);
+        Assert.Equal(100 * Min, spent.Active);
+        Assert.Equal((6, 4, 90, 0), Calc.Split(spent));
+        Assert.Equal(Light.Working, Calc.LightOf([c], hasWarning: false));
+        // no agent work recorded (before add-on 0.7): one Agents share
+        Assert.Equal([("model", 6), ("tool", 4), ("agents", 90)], Calc.Shares(spent)!.Select(s => (s.Kind, s.Pct)));
+    }
+
+    [Fact]
+    public void The_agents_share_is_divided_as_the_agents_own_work_was()
+    {
+        // 90 minutes waiting on agents whose work was 1 part model to 2 parts tools
+        var b = new Bucket { Model = 6 * Min, Tool = 4 * Min, Agents = 90 * Min, AgentModel = 40 * Min, AgentTool = 80 * Min };
+
+        Assert.Equal([("model", 6), ("tool", 4), ("agentModel", 30), ("agentTool", 60)], Calc.Shares(b)!.Select(s => (s.Kind, s.Pct)));
+        Assert.Null(Calc.Shares(new Bucket()));
+
+        // a live card: its agent work comes from its helpers
+        var c = new Card { Phase = "idle", Spent = new() { ["agents"] = 30 * Min }, AgentWork = new AgentWork { Model = 10 * Min, Tool = 30 * Min } };
+        Assert.Equal([("agentModel", 25), ("agentTool", 75)], Calc.Shares(Calc.Spent(c, Now))!.Select(s => (s.Kind, s.Pct)));
     }
 
     [Fact]
@@ -203,5 +255,98 @@ public class CoreTests
         Assert.Equal("435 MB", Fmt.Gb(435));
         Assert.Equal("1 wait", Fmt.Plural(1, "wait"));
         Assert.Equal("3 waits", Fmt.Plural(3, "wait"));
+        Assert.Equal("850", Fmt.Tokens(850));
+        Assert.Equal("108k", Fmt.Tokens(108_400));
+        Assert.Equal("1M", Fmt.Tokens(1_000_000));
+        Assert.Equal("1.5M", Fmt.Tokens(1_500_000));
+    }
+
+    static Card C(string id, string project, string phase = "idle", string model = "claude-opus-5-5", double modelMs = 0, double toolMs = 0) =>
+        new() { Id = id, Project = project, Phase = phase, Model = model, Since = Now, Spent = new() { ["model"] = modelMs, ["tool"] = toolMs } };
+
+    [Fact]
+    public void Groups_put_needs_you_first_and_sum_time()
+    {
+        var cards = new List<Card>
+        {
+            C("a", "alpha", modelMs: 10),
+            C("b", "Piano", "you"),
+            C("c", "alpha", toolMs: 30),
+            C("d", "Beta"),
+        };
+
+        var groups = Calc.Groups(cards, Now);
+
+        Assert.Equal(["Piano", "alpha", "Beta"], groups.Select(g => g.Project));
+        Assert.Equal(["a", "c"], groups[1].Cards.Select(c => c.Id));
+        Assert.Equal(10, groups[1].Spent.Model);
+        Assert.Equal(30, groups[1].Spent.Tool);
+    }
+
+    [Fact]
+    public void StepsOf_counts_and_finds_current()
+    {
+        var c = C("a", "p");
+        Assert.Null(Calc.StepsOf(c));
+
+        c.Tasks = [new() { Status = "completed" }, new() { Status = "completed" }, new() { Status = "in_progress" }, new() { Status = "pending" }];
+        Assert.Equal(new Steps(2, 4, 2), Calc.StepsOf(c));
+
+        c.Tasks = [new() { Status = "completed" }, new() { Status = "pending" }];
+        Assert.Equal(new Steps(1, 2, null), Calc.StepsOf(c));
+    }
+
+    [Fact]
+    public void Label_shortens_model()
+    {
+        Assert.Equal("Opus 5.5", Calc.Label(C("a", "p", model: "claude-opus-5-5"), -1));
+        Assert.Equal("Sonnet 5.5 #2", Calc.Label(C("a", "p", model: "claude-sonnet-5-5"), 1));
+        Assert.Equal("Fable 5.2", Calc.Label(C("a", "p", model: "claude-fable-5-2"), -1));
+        Assert.Equal("gpt-x #1", Calc.Label(C("a", "p", model: "gpt-x"), 0));
+        Assert.Equal("Opus 5.5", Calc.Label(C("a", "p", model: "Opus 5.5"), -1));
+        Assert.Equal("Opus 5.5", Calc.Label(C("a", "p", model: "claude-opus-5-5[1m]"), -1));
+    }
+
+    [Fact]
+    public void Order_drops_unknown_and_appends_missing()
+    {
+        string[] all = ["sessions", "usage", "memory", "history"];
+        Assert.Equal(all, Calc.Order(null, all));
+        Assert.Equal(["history", "usage", "sessions", "memory"], Calc.Order(["history", "bogus", "usage", "history"], all));
+    }
+
+    [Fact]
+    public void Processes_sort_into_memory_kinds()
+    {
+        Assert.Equal("Claude", MemoryKinds.Of("claude"));
+        Assert.Equal("Docker", MemoryKinds.Of("VmmemWSL"));
+        Assert.Equal("Docker", MemoryKinds.Of("com.docker.backend"));
+        Assert.Equal("Browsers", MemoryKinds.Of("msedge"));
+        Assert.Equal("Browsers", MemoryKinds.Of("chrome"));
+        Assert.Equal("Java", MemoryKinds.Of("java"));
+        Assert.Equal("Windows", MemoryKinds.Of("svchost"));
+        Assert.Equal("Windows", MemoryKinds.Of("Memory Compression"));
+        Assert.Equal("Other", MemoryKinds.Of("Spotify"));
+    }
+
+    [Fact]
+    public void Memory_kinds_sum_in_a_fixed_order()
+    {
+        var sums = MemoryKinds.Sum([("chrome", 300), ("svchost", 50), ("chrome", 200), ("java", 1000), ("Spotify", 10)]);
+
+        Assert.Equal(["Browsers", "Java", "Windows", "Other"], sums.Select(s => s.Kind)); // MemoryKinds.All order, empty ones left out
+        Assert.Equal(500, sums[0].Mb);
+    }
+
+    [Fact]
+    public void A_saved_spot_must_lie_on_a_real_screen()
+    {
+        // a 1920x1080 laptop left of a 2560x1440 monitor, tops aligned
+        (double L, double T, double R, double B)[] screens = [(0, 0, 1920, 1040), (1920, 0, 4480, 1400)];
+
+        Assert.True(Area.OnAnyScreen(100, 100, screens));
+        Assert.True(Area.OnAnyScreen(3000, 1200, screens));
+        Assert.False(Area.OnAnyScreen(500, 1200, screens)); // below the laptop: inside the virtual screen, on no monitor
+        Assert.False(Area.OnAnyScreen(-500, 100, screens));
     }
 }

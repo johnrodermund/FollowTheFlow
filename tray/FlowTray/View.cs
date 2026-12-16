@@ -13,11 +13,13 @@ public sealed class View
     public required List<LimitView> Limits { get; init; }
     /// <summary>Set when memory is low.</summary>
     public string? Advice { get; init; }
+    /// <summary>Memory per kind of program, from the tray's own scan; null before the first.</summary>
+    public IReadOnlyList<(string Kind, double Mb)>? Use { get; init; }
     /// <summary>The add-on's store file was not found.</summary>
     public bool IsMissing { get; init; }
 
-    public IEnumerable<LimitView> Filling => Limits.Where(l => l.Pace?.FullAt is not null);
-    public bool HasWarning => Advice is not null || Filling.Any();
+    /// <summary>Only low memory warns: plan limits are shown, not warned about.</summary>
+    public bool HasWarning => Advice is not null;
     public Light Light => Calc.LightOf(Snap.Cards, HasWarning);
     public List<Card> NeedYou => Snap.Cards.Where(c => c.Phase == "you").ToList();
 
@@ -33,7 +35,7 @@ public sealed class View
         }
     }
 
-    public static View Build(Snapshot? snap, TrailStore trail, long now, DateTime today)
+    public static View Build(Snapshot? snap, TrailStore trail, long now, DateTime today, IReadOnlyList<(string Kind, double Mb)>? use = null)
     {
         var s = snap ?? new Snapshot();
         var latest = Calc.LatestLimits(s.Cards);
@@ -48,6 +50,7 @@ public sealed class View
             Today = today,
             Limits = limits,
             Advice = Calc.RamAdvice(s.Ram, s.Cards),
+            Use = use,
             IsMissing = snap is null,
         };
     }

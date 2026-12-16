@@ -1,6 +1,19 @@
-export type Phase = 'model' | 'tool' | 'you' | 'idle'
+/**
+ * What a session is doing: `model` (its own turn, between tool calls), `tool`
+ * (its own tool call running), `agents` (its turn is over but background
+ * agents it started still run), `you` (waiting on the person) or `idle`.
+ * Cards and buckets saved before v0.6 have no `agents`: read it as 0.
+ */
+export type Phase = 'model' | 'tool' | 'agents' | 'you' | 'idle'
 
 export type Limit = { kind: string; percentUsed: number; resetsAt?: string }
+
+/**
+ * What a session's subagents spent their time on, added up over all of them:
+ * waiting on the model, or running a tool. Agents running side by side each
+ * count, so this can exceed the wall-clock time.
+ */
+export type AgentWork = { model: number; tool: number }
 
 /** A subagent running inside a session. */
 export type Helper = {
@@ -9,7 +22,13 @@ export type Helper = {
   type: string
   model: string
   activity: string
+  /** When `activity` last changed. */
   since: number
+  /** What it is doing now (`idle` between its turns), and since when; v0.7 on. */
+  phase?: 'model' | 'tool' | 'idle'
+  phaseSince?: number
+  /** Its own time so far, the running phase not yet added. */
+  spent?: AgentWork
 }
 
 /** One step of a session's task list. */
@@ -34,9 +53,18 @@ export type RamInfo = {
 /**
  * One project's totals for one day: milliseconds per phase, API-equivalent
  * dollars, and how often its sessions stopped to wait on the user (`prompts`:
- * the permission prompts among those). Buckets saved before v0.5 have no counts.
+ * the permission prompts among those). Buckets saved before v0.5 have no counts,
+ * and before v0.6 no `agents`.
  */
-export type Bucket = Record<Phase, number> & { costUsd: number; waits?: number; prompts?: number }
+export type Bucket = Record<Exclude<Phase, 'agents'>, number> & {
+  agents?: number
+  /** The subagents' own work that day (v0.7 on): on the model and on tools. */
+  agentModel?: number
+  agentTool?: number
+  costUsd: number
+  waits?: number
+  prompts?: number
+}
 
 /** How often a session stopped to wait on the user; `kinds` counts by what it waited on. */
 export type Waits = { count: number; kinds: Record<string, number> }
@@ -65,16 +93,21 @@ export type Card = {
   spent: Record<Phase, number>
   costUsd?: number
   contextPercent?: number
+  /** Tokens the last response was answered over, and the model's window, in tokens. */
+  contextTokens?: number
+  contextWindow?: number
   limits: Limit[]
   /** When `limits` were last reported by the API (not the heartbeat). */
   measuredAt?: number
   helpers: Helper[]
+  /** Every subagent's work since the session started, the running phases not yet added (v0.7 on). */
+  agentWork?: AgentWork
   /** Stops to wait on the user since the session started; the time is `spent.you`. */
   waits?: Waits
   /** Recent plan-limit readings by window kind, oldest first, for the pace estimate. */
   burn?: Record<string, Sample[]>
   /** What this session has already added to the daily history. */
-  committed?: { spent: Record<Phase, number>; costUsd: number; waits?: number; prompts?: number }
+  committed?: { spent: Record<Phase, number>; costUsd: number; waits?: number; prompts?: number; agentWork?: AgentWork }
 }
 
 declare module 'claude-code' {
